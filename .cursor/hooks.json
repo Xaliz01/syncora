@@ -1,0 +1,9 @@
+{
+  "hooks": [
+    {
+      "event": "onAgentResponse",
+      "script": "node tools/context-kit/dist/token-hook.js",
+      "description": "Log per-turn token usage to tools/context-kit/output/token-usage.jsonl"
+    }
+  ]
+}

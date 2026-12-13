@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "planwise-context-kit": {
+      "command": "node",
+      "args": ["tools/context-kit/dist/mcp-server.js"],
+      "cwd": "."
+    }
+  }
+}

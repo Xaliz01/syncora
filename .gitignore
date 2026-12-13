@@ -39,3 +39,6 @@ playwright-report/
 
 # Documents upload
 uploads/
+
+# Context kit — generated output & token logs
+tools/context-kit/output/token-usage.jsonl

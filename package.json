@@ -6,7 +6,8 @@
   "workspaces": [
     "apps/*",
     "services/*",
-    "packages/*"
+    "packages/*",
+    "tools/*"
   ],
   "scripts": {
     "format:check": "prettier --check \"**/*.{ts,tsx,json,md,yml,yaml}\"",

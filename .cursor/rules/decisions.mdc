@@ -1,0 +1,7 @@
+# Architectural decisions (ADR)
+
+Before proposing a significant architectural change, **consult** `docs/decisions/` for existing ADRs.
+
+When making a new architectural decision (framework choice, data-model pattern, cross-cutting concern), **append** a new ADR using the template at `docs/decisions/000-template.md`. Number sequentially (`NNN-short-title.md`).
+
+An ADR is warranted when the choice is non-obvious, affects multiple modules, or future developers would ask "why was this done this way?"

@@ -1,0 +1,41 @@
+# Context Kit — service sheet (always-on)
+
+## Repo layout
+
+Monorepo (npm workspaces). Three workspace roots:
+
+| Workspace | Purpose |
+|-----------|---------|
+| `services/api` | NestJS 11 hexagonal API (Mongo, Mongoose 8). Three process roles: `api`, `worker`, `notifications`. |
+| `packages/shared` | Shared types, DTOs, pagination, auth, permissions, org-scope helpers. Used by both API and frontend. |
+| `packages/telemetry` | OpenTelemetry wrappers. |
+| `apps/frontend` | Next.js 15 PWA (React 19, Tailwind, shadcn/ui). |
+
+## API architecture (services/api)
+
+Hexagonal: `presentation/http/` → `domain/ports/` (abstract) → `domain/` (services) → `persistence/` (Mongoose schemas).
+
+- **Modules**: `src/modules/*.module.ts` — one per bounded context.
+- **Controllers**: `src/presentation/http/*.controller.ts` — NestJS HTTP, guards, permissions.
+- **Ports**: `src/domain/ports/*.service.port.ts` — abstract service contracts.
+- **Services**: `src/domain/**/*.service.ts` — business logic.
+- **Mappers**: `src/domain/**/mappers/*.mapper.ts` — pure functions `(doc) => response`.
+- **Schemas**: `src/persistence/**/*.schema.ts` — Mongoose `@Schema()` / `@Prop()`.
+
+Key conventions: org-scoped multi-tenant (`organizationId`), soft-delete (`deletedAt`), `limit/offset` pagination, permission guards (`@RequirePermissions`).
+
+## Before broad file searches
+
+Use the **context-kit MCP tools** (`planwise-context-kit` in `.cursor/mcp.json`):
+- `list_modules` / `get_module` — module structure
+- `list_routes` / `get_route` — HTTP endpoints with permissions
+- `get_schema` — Mongoose entity fields
+- `get_dto` — shared types from `@planwise/shared`
+- `get_provider` — services, ports, mappers
+- `build_context_bundle` — minimal file set + token estimate for a task
+
+Regenerate the map after structural changes: `npm run generate-map -w @planwise/context-kit`.
+
+## Decisions
+
+Architectural decisions are logged in `docs/decisions/` (ADR format). Check before proposing alternatives to existing patterns.
