@@ -8,12 +8,17 @@
     "generate-map": "node dist/generate-map.js",
     "mcp-server": "node dist/mcp-server.js",
     "token-report": "node dist/token-report.js",
-    "token-report:sample": "node dist/token-report.js --sample"
+    "token-report:sample": "node dist/token-report.js --sample",
+    "test": "jest --config jest.config.json",
+    "lint": "eslint \"src/**/*.ts\""
   },
   "dependencies": {
     "ts-morph": "^24.0.0"
   },
   "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.15",
     "typescript": "^5.6.0"
   },
   "engines": {

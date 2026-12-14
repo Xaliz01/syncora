@@ -1,9 +1,39 @@
 {
-  "hooks": [
-    {
-      "event": "onAgentResponse",
-      "script": "node tools/context-kit/dist/token-hook.js",
-      "description": "Log per-turn token usage to tools/context-kit/output/token-usage.jsonl"
-    }
-  ]
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "node tools/context-kit/dist/guard.js"
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "node tools/context-kit/dist/guard.js"
+      },
+      {
+        "command": "node tools/context-kit/dist/token-hook.js"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "node tools/context-kit/dist/guard.js"
+      }
+    ],
+    "preCompact": [
+      {
+        "command": "node tools/context-kit/dist/guard.js"
+      },
+      {
+        "command": "node tools/context-kit/dist/token-hook.js"
+      }
+    ],
+    "stop": [
+      {
+        "command": "node tools/context-kit/dist/guard.js"
+      },
+      {
+        "command": "node tools/context-kit/dist/token-hook.js"
+      }
+    ]
+  }
 }

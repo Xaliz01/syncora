@@ -1,0 +1,75 @@
+import { buildRecord } from "../token-hook";
+
+describe("token-hook buildRecord", () => {
+  it("extracts preCompact fields correctly", () => {
+    const input = {
+      hook_event_name: "preCompact",
+      conversation_id: "conv-123",
+      model: "claude-sonnet-4-20250514",
+      model_id: "claude-sonnet-4",
+      context_tokens: 95000,
+      context_window_size: 128000,
+      context_usage_percent: 74,
+      message_count: 32,
+      messages_to_compact: 20,
+      is_first_compaction: false,
+    };
+    const record = buildRecord(input);
+
+    expect(record.event).toBe("preCompact");
+    expect(record.conversationId).toBe("conv-123");
+    expect(record.model).toBe("claude-sonnet-4-20250514");
+    expect(record.contextTokens).toBe(95000);
+    expect(record.contextWindowSize).toBe(128000);
+    expect(record.contextUsagePercent).toBe(74);
+    expect(record.messageCount).toBe(32);
+    expect(record.timestamp).toBeTruthy();
+  });
+
+  it("extracts stop fields correctly", () => {
+    const input = {
+      hook_event_name: "stop",
+      conversation_id: "conv-456",
+      model: "gpt-4o",
+      status: "completed",
+      loop_count: 2,
+    };
+    const record = buildRecord(input);
+
+    expect(record.event).toBe("stop");
+    expect(record.status).toBe("completed");
+    expect(record.loopCount).toBe(2);
+  });
+
+  it("extracts postToolUse fields correctly", () => {
+    const input = {
+      hook_event_name: "postToolUse",
+      conversation_id: "conv-789",
+      model: "claude-opus-4-7-thinking-max",
+      tool_name: "Shell",
+      duration: 3456,
+    };
+    const record = buildRecord(input);
+
+    expect(record.event).toBe("postToolUse");
+    expect(record.toolName).toBe("Shell");
+    expect(record.toolDuration).toBe(3456);
+  });
+
+  it("handles missing fields gracefully", () => {
+    const record = buildRecord({});
+
+    expect(record.event).toBe("unknown");
+    expect(record.conversationId).toBe("unknown");
+    expect(record.model).toBe("unknown");
+    expect(record.contextTokens).toBeNull();
+    expect(record.contextWindowSize).toBeNull();
+    expect(record.status).toBeNull();
+    expect(record.toolName).toBeNull();
+  });
+
+  it("falls back to model_id when model is absent", () => {
+    const record = buildRecord({ model_id: "claude-sonnet-4" });
+    expect(record.model).toBe("claude-sonnet-4");
+  });
+});

@@ -1,0 +1,36 @@
+{
+  "$schema": "./src/guard-config.schema.json",
+  "enabled": true,
+
+  "repeatedToolCalls": {
+    "enabled": true,
+    "windowSize": 8,
+    "warnAfter": 3,
+    "blockAfter": 5
+  },
+
+  "repeatedShellFailures": {
+    "enabled": true,
+    "warnAfter": 3,
+    "blockAfter": 6
+  },
+
+  "contextGrowth": {
+    "enabled": true,
+    "warnAtPercent": 75,
+    "blockAtPercent": 92,
+    "maxCompactions": 4
+  },
+
+  "largeToolOutput": {
+    "enabled": true,
+    "warnAtChars": 50000,
+    "blockAtChars": 200000
+  },
+
+  "sessionBudget": {
+    "enabled": true,
+    "warnAtToolCalls": 80,
+    "blockAtToolCalls": 150
+  }
+}

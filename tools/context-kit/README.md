@@ -1,6 +1,6 @@
 # Context Kit
 
-A self-contained toolkit that gives Cursor agents targeted structural knowledge of a NestJS repo, reducing input tokens and improving accuracy.
+A self-contained toolkit that gives Cursor agents targeted structural knowledge of a NestJS repo, reducing input tokens and improving accuracy. Includes a real-time session guardrail that detects and stops drifting agent sessions.
 
 ## What's inside
 
@@ -8,133 +8,208 @@ A self-contained toolkit that gives Cursor agents targeted structural knowledge 
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Repo map generator** | ts-morph script that extracts modules, controllers, routes, schemas, providers, and shared types into `output/repo-map.json` + `output/repo-map.md`. |
 | **MCP server**         | Stdio-based MCP server (JSON-RPC 2.0) exposing lookup tools on the generated map.                                                                    |
-| **Token hook**         | Script triggered by Cursor hooks to log per-turn token usage to a local JSONL file.                                                                  |
-| **Token report**       | Script that summarises token usage, flags waste patterns (high I/O ratio, low cache reuse, long conversations).                                      |
+| **Session guardrail**  | Real-time guard that detects loops, repeated failures, context bloat, and budget overruns. Warns then blocks.                                        |
+| **Token hook**         | Cursor hook logging per-event telemetry (tool calls, context tokens, session end) to JSONL.                                                          |
+| **Token report**       | Summarises telemetry, flags waste patterns, includes guard events.                                                                                   |
 | **Cursor rules**       | Always-on service sheet (`.cursor/rules/context-kit.mdc`) pointing agents to the MCP tools.                                                          |
 | **Decisions log**      | ADR template and Cursor rule at `docs/decisions/`.                                                                                                   |
 
 ## Quick start
 
 ```bash
-# Install dependencies (from repo root)
 npm install
-
-# Build the kit
 npm run build -w @planwise/context-kit
-
-# Generate the repo map
 npm run generate-map -w @planwise/context-kit
-
-# The MCP server is auto-registered in .cursor/mcp.json — Cursor will start it.
+# MCP server + guard + hooks auto-register via .cursor/{mcp,hooks}.json
 ```
 
 ## MCP tools
 
-| Tool                   | Description                                                                               |
-| ---------------------- | ----------------------------------------------------------------------------------------- |
-| `list_modules`         | All NestJS modules with counts.                                                           |
-| `get_module`           | Module details: imports, controllers, providers.                                          |
-| `list_routes`          | All HTTP routes. Filter by method or path.                                                |
-| `get_route`            | Single route details by handler or path.                                                  |
-| `get_schema`           | Mongoose schema (entity) with all fields.                                                 |
-| `get_dto`              | Shared type/interface from `@planwise/shared`.                                            |
-| `get_provider`         | Service, port, mapper, guard info.                                                        |
-| `build_context_bundle` | For a task description: returns the minimal files, schemas, routes, and a token estimate. |
+| Tool                   | Description                                                 |
+| ---------------------- | ----------------------------------------------------------- |
+| `list_modules`         | All NestJS modules with counts.                             |
+| `get_module`           | Module details: imports, controllers, providers.            |
+| `list_routes`          | All HTTP routes. Filter by method or path.                  |
+| `get_route`            | Single route details by handler or path.                    |
+| `get_schema`           | Mongoose schema (entity) with all fields.                   |
+| `get_dto`              | Shared type/interface from `@planwise/shared`.              |
+| `get_provider`         | Service, port, mapper, guard info.                          |
+| `build_context_bundle` | Minimal files, schemas, routes for a task + token estimate. |
+
+## Session guardrail
+
+### What it detects
+
+| Detector                          | Hook                 | Warn           | Block         | Corrective suggestion                       |
+| --------------------------------- | -------------------- | -------------- | ------------- | ------------------------------------------- |
+| **Repeated identical tool calls** | `preToolUse`         | 3x in last 8   | 5x in last 8  | Change approach, use `build_context_bundle` |
+| **Repeated shell failures**       | `postToolUseFailure` | 3 consecutive  | 6 consecutive | Analyze error, change approach              |
+| **Context growing too large**     | `preCompact`         | 75% full       | 92% full      | Start new chat, switch model                |
+| **Too many compactions**          | `preCompact`         | >4 compactions | —             | Start new chat                              |
+| **Very large tool outputs**       | `postToolUse`        | >50K chars     | >200K chars   | Use targeted queries                        |
+| **Session tool budget**           | `preToolUse`         | 80 calls       | 150 calls     | Finish up or new chat                       |
+
+### How it responds
+
+The guard uses documented Cursor hook outputs to steer the agent:
+
+- **`preToolUse` warn**: `permission: "allow"` + `agent_message` (agent sees the warning, continues)
+- **`preToolUse` block**: `permission: "deny"` + `user_message` + `agent_message` (tool call rejected)
+- **`postToolUse` / `postToolUseFailure`**: `additional_context` (injected into conversation)
+- **`preCompact`**: `user_message` (shown to user when compaction occurs)
+- **`stop`**: logs session summary to JSONL
+
+### Configuration
+
+Edit `tools/context-kit/guard-config.json`:
+
+```json
+{
+  "enabled": true,
+  "repeatedToolCalls": {
+    "enabled": true,
+    "windowSize": 8,
+    "warnAfter": 3,
+    "blockAfter": 5
+  },
+  "repeatedShellFailures": { "enabled": true, "warnAfter": 3, "blockAfter": 6 },
+  "contextGrowth": {
+    "enabled": true,
+    "warnAtPercent": 75,
+    "blockAtPercent": 92,
+    "maxCompactions": 4
+  },
+  "largeToolOutput": { "enabled": true, "warnAtChars": 50000, "blockAtChars": 200000 },
+  "sessionBudget": { "enabled": true, "warnAtToolCalls": 80, "blockAtToolCalls": 150 }
+}
+```
+
+### Bypass / reset
+
+- **Disable entirely**: set `"enabled": false` in `guard-config.json`.
+- **Disable one detector**: set its `"enabled": false`.
+- **Reset a session**: delete `output/guard-state/<conversation_id>.json`.
+- **Reset all sessions**: `rm -rf tools/context-kit/output/guard-state/`.
+- **Raise thresholds**: edit the config (changes take effect on the next hook call).
+
+### Testing manually in Cursor
+
+The guard is best tested in a live Cursor session, but you can verify the scripts work locally:
+
+```bash
+# Build first
+npm run build -w @planwise/context-kit
+
+# 1. Simulate a normal tool call (should return {})
+echo '{"hook_event_name":"preToolUse","conversation_id":"test","model":"claude-sonnet-4","tool_name":"Shell","tool_input":{"command":"ls"}}' \
+  | node tools/context-kit/dist/guard.js
+
+# 2. Simulate repeated calls (run 5x — will warn at 3, block at 5)
+for i in $(seq 1 5); do
+  echo '{"hook_event_name":"preToolUse","conversation_id":"test-loop","model":"claude-sonnet-4","tool_name":"Shell","tool_input":{"command":"npm test"}}' \
+    | node tools/context-kit/dist/guard.js
+done
+
+# 3. Simulate context warning (preCompact at 85%)
+echo '{"hook_event_name":"preCompact","conversation_id":"test","model":"claude-sonnet-4","context_usage_percent":85,"context_tokens":108800,"context_window_size":128000,"is_first_compaction":false}' \
+  | node tools/context-kit/dist/guard.js
+
+# 4. Simulate shell failure (postToolUseFailure)
+echo '{"hook_event_name":"postToolUseFailure","conversation_id":"test","model":"claude-sonnet-4","tool_name":"Shell","error_message":"command not found"}' \
+  | node tools/context-kit/dist/guard.js
+
+# 5. Reset test state
+rm -rf tools/context-kit/output/guard-state/
+```
+
+In a live Cursor session:
+
+1. Open a project with this kit installed.
+2. Start an agent chat and give it a task that might loop.
+3. Watch for guard warnings in the agent's context and blocks in the UI.
+4. Check `output/token-usage.jsonl` for guard events.
+5. Run the report to see guard stats: `npm run token-report -w @planwise/context-kit`.
 
 ## Token usage tracking
 
 ### How it works
 
-1. `.cursor/hooks.json` registers `onAgentResponse` hook.
-2. The hook script reads Cursor-provided env vars (`CURSOR_INPUT_TOKENS`, `CURSOR_OUTPUT_TOKENS`, `CURSOR_CACHE_READ_TOKENS`, etc.) and appends a JSON line to `output/token-usage.jsonl`.
-3. The report script reads the JSONL and prints summaries.
+The `.cursor/hooks.json` registers hooks on `postToolUse`, `preCompact`, and `stop`. Each hook event sends a JSON payload on stdin containing fields like `conversation_id`, `model`, `context_tokens`, `tool_name`, and `duration`. The token hook script parses this and appends one JSON line per event to `output/token-usage.jsonl`.
+
+**Available data per event** (from documented Cursor hooks API):
+
+| Event         | Data captured                                                             |
+| ------------- | ------------------------------------------------------------------------- |
+| `postToolUse` | tool_name, duration, conversation_id, model                               |
+| `preCompact`  | context_tokens, context_window_size, context_usage_percent, message_count |
+| `stop`        | status (completed/aborted/error), loop_count                              |
+
+Note: Cursor hooks do not expose per-turn input/output token counts. The closest metric is `context_tokens` from `preCompact`, which shows context window fill level. For billed token totals, import Cursor's Usage CSV via `--csv`.
 
 ### Running the report
 
 ```bash
-# On real data
 npm run token-report -w @planwise/context-kit
-
-# On sample data (for testing)
 npm run token-report:sample -w @planwise/context-kit
-
-# Import Cursor's Usage CSV export
-npm run token-report -w @planwise/context-kit -- --csv path/to/usage.csv
+npm run token-report -w @planwise/context-kit -- --csv path/to/usage-export.csv
 ```
 
 ### Waste flags
 
-The report flags:
-
-- **High I/O ratio** (>10x): context may be bloated; the agent reads far more than it writes.
-- **Low cache-read share** (<20%): system prompt or rule text changes too often for Cursor to cache it.
-- **Long conversations** (>30 turns): consider splitting into focused tasks.
+- **Too many compactions** (>=5): context is filling fast, session is too long.
+- **High context usage** (>=90%): compaction imminent.
+- **Too many tool calls** (>100): agent may be looping.
+- **Guard blocks**: the guardrail had to stop the agent.
 
 ## Installing in another NestJS repo
 
-1. Copy the `tools/context-kit/` folder into the target repo.
-2. Add `"tools/*"` to the `workspaces` array in the root `package.json`.
-3. Run `npm install && npm run build -w @planwise/context-kit`.
-4. Copy `.cursor/mcp.json` (or merge the `planwise-context-kit` entry into existing config).
-5. Copy `.cursor/rules/context-kit.mdc` and edit the service sheet to match the new repo's layout.
-6. Copy `.cursor/hooks.json` (or merge the hook entry).
-7. Copy `docs/decisions/000-template.md` and `.cursor/rules/decisions.mdc`.
-8. Run `npm run generate-map -w @planwise/context-kit`.
-9. Add `tools/context-kit/output/token-usage.jsonl` to `.gitignore`.
+1. Copy `tools/context-kit/` into the target repo.
+2. Add `"tools/*"` to `workspaces` in root `package.json`.
+3. `npm install && npm run build -w @planwise/context-kit`.
+4. Merge entries from `.cursor/mcp.json` and `.cursor/hooks.json`.
+5. Copy and edit `.cursor/rules/context-kit.mdc` for the new repo's layout.
+6. Copy `docs/decisions/000-template.md` and `.cursor/rules/decisions.mdc`.
+7. Run `npm run generate-map -w @planwise/context-kit`.
+8. Add to `.gitignore`:
+   ```
+   tools/context-kit/output/token-usage.jsonl
+   tools/context-kit/output/guard-state/
+   ```
 
 ## Before/after measurement protocol
 
-To measure the impact of the context kit:
-
-### Setup
-
-1. Pick a representative task (e.g. "add a field to the customer schema and expose it in the list API").
-2. Ensure the token hook is active and `output/token-usage.jsonl` exists.
-
-### Without the kit
-
-1. Temporarily remove the MCP server from `.cursor/mcp.json` and the service sheet rule.
-2. Clear the JSONL: `> tools/context-kit/output/token-usage.jsonl`.
-3. Run the task in Cursor. Let the agent complete fully.
-4. Run the report: `npm run token-report -w @planwise/context-kit`.
-5. Record total input, output, I/O ratio, turn count.
-
-### With the kit
-
-1. Restore the MCP server and service sheet.
-2. Clear the JSONL.
-3. Run the same task in Cursor.
-4. Run the report and compare.
-
-### What to look for
-
-- Lower input tokens (the agent doesn't scan as many files).
-- Fewer turns to completion.
-- Higher cache-read share (the stable service sheet helps caching).
-- Lower I/O ratio (agent reads less, writes proportionally more).
+1. Pick a representative task.
+2. **Without the kit**: remove MCP server + rules, clear JSONL, run the task, run report.
+3. **With the kit**: restore everything, clear JSONL, run the same task, run report.
+4. Compare: tool call count, compaction count, guard events, time to completion.
 
 ## Architecture
 
 ```
 tools/context-kit/
 ├── src/
-│   ├── generate-map.ts   # ts-morph repo scanner → output/repo-map.{json,md}
-│   ├── mcp-server.ts     # MCP stdio server on top of repo-map.json
-│   ├── token-hook.ts     # Cursor hook → append JSONL
-│   └── token-report.ts   # JSONL → summary report
-├── output/               # Generated files (repo-map tracked, JSONL gitignored)
+│   ├── generate-map.ts       # ts-morph repo scanner
+│   ├── mcp-server.ts         # MCP stdio server
+│   ├── guard.ts              # Session guardrail (multi-event)
+│   ├── token-hook.ts         # Token/telemetry logger
+│   ├── token-report.ts       # Usage report generator
+│   └── __tests__/
+│       ├── guard.spec.ts     # 24 tests
+│       └── token-hook.spec.ts # 5 tests
+├── guard-config.json         # Guardrail thresholds
+├── output/
+│   ├── repo-map.json         # (tracked) generated map
+│   ├── repo-map.md           # (tracked) generated map
+│   ├── token-usage.jsonl     # (gitignored) telemetry + guard events
+│   └── guard-state/          # (gitignored) per-session state
 ├── package.json
 ├── tsconfig.json
 └── README.md
 
 .cursor/
-├── mcp.json              # MCP server registration
-├── hooks.json            # Token tracking hook
+├── mcp.json                  # MCP server registration
+├── hooks.json                # Guard + telemetry hooks (version: 1 format)
 └── rules/
-    ├── context-kit.mdc   # Always-on service sheet
-    └── decisions.mdc     # ADR guidance
-
-docs/decisions/
-├── 000-template.md
-└── 001-context-kit-for-cursor.md
+    ├── context-kit.mdc       # Always-on service sheet
+    └── decisions.mdc         # ADR guidance
 ```

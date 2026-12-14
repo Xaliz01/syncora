@@ -3,10 +3,10 @@
  * Token usage report generator.
  *
  * Reads tools/context-kit/output/token-usage.jsonl and prints a summary:
- *   - Per conversation totals
+ *   - Per conversation totals (context tokens, tool calls, compactions)
  *   - Per day totals
- *   - Input/output ratio, cache-read share
- *   - Waste flags: very high I/O ratio, low cache reuse, long conversations
+ *   - Context usage patterns, guard events
+ *   - Waste flags
  *
  * Optionally imports a Cursor Usage CSV export via --csv <file>.
  * Use --sample to generate and report on sample data (for testing).
@@ -18,17 +18,30 @@ import * as path from "path";
 const OUT_DIR = path.join(__dirname, "..", "output");
 const JSONL_PATH = path.join(OUT_DIR, "token-usage.jsonl");
 
-interface TokenRecord {
+interface AnyRecord {
   timestamp: string;
-  conversationId: string;
-  model: string;
-  inputTokens: number | null;
-  outputTokens: number | null;
-  cacheReadTokens: number | null;
-  cacheWriteTokens: number | null;
+  event?: string;
+  conversationId?: string;
+  conversation_id?: string;
+  model?: string;
+  contextTokens?: number | null;
+  contextWindowSize?: number | null;
+  contextUsagePercent?: number | null;
+  status?: string | null;
+  toolName?: string | null;
+  toolDuration?: number | null;
+  messageCount?: number | null;
+  loopCount?: number | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
+  guardEvent?: string;
+  guardLevel?: string;
+  guardDetector?: string;
 }
 
-function parseJsonl(filePath: string): TokenRecord[] {
+function parseJsonl(filePath: string): AnyRecord[] {
   if (!fs.existsSync(filePath)) return [];
   return fs
     .readFileSync(filePath, "utf-8")
@@ -41,10 +54,10 @@ function parseJsonl(filePath: string): TokenRecord[] {
         return null;
       }
     })
-    .filter(Boolean) as TokenRecord[];
+    .filter(Boolean) as AnyRecord[];
 }
 
-function parseCsv(filePath: string): TokenRecord[] {
+function parseCsv(filePath: string): AnyRecord[] {
   const content = fs.readFileSync(filePath, "utf-8");
   const lines = content.split("\n").filter((l) => l.trim());
   if (lines.length < 2) return [];
@@ -61,11 +74,12 @@ function parseCsv(filePath: string): TokenRecord[] {
   const iCacheRead = findCol(["cache_read", "cacheread", "cache read"]);
   const iCacheWrite = findCol(["cache_write", "cachewrite", "cache write"]);
 
-  const records: TokenRecord[] = [];
+  const records: AnyRecord[] = [];
   for (let i = 1; i < lines.length; i++) {
     const cols = lines[i].split(",");
     records.push({
       timestamp: iTs >= 0 ? cols[iTs]?.trim() || "" : "",
+      event: "csv-import",
       conversationId: iConv >= 0 ? cols[iConv]?.trim() || "csv-import" : "csv-import",
       model: iModel >= 0 ? cols[iModel]?.trim() || "unknown" : "unknown",
       inputTokens: iInput >= 0 ? parseInt(cols[iInput], 10) || null : null,
@@ -77,8 +91,8 @@ function parseCsv(filePath: string): TokenRecord[] {
   return records;
 }
 
-function generateSampleData(): TokenRecord[] {
-  const records: TokenRecord[] = [];
+function generateSampleData(): AnyRecord[] {
+  const records: AnyRecord[] = [];
   const models = ["claude-sonnet-4-20250514", "gpt-4o", "claude-sonnet-4-20250514"];
   const convIds = ["conv-abc123", "conv-def456", "conv-ghi789"];
   const baseDate = new Date("2026-12-10T09:00:00Z");
@@ -87,117 +101,192 @@ function generateSampleData(): TokenRecord[] {
     const turns = 5 + Math.floor(Math.random() * 15);
     for (let t = 0; t < turns; t++) {
       const ts = new Date(baseDate.getTime() + c * 86400000 + t * 180000);
-      const input = 2000 + Math.floor(Math.random() * 18000);
-      const output = 500 + Math.floor(Math.random() * 3000);
-      const cacheRead = Math.random() > 0.4 ? Math.floor(input * (0.3 + Math.random() * 0.5)) : 0;
+      const ctxTokens = 20000 + Math.floor(Math.random() * 100000);
+      const ctxWindow = 128000;
+
       records.push({
         timestamp: ts.toISOString(),
+        event: "postToolUse",
         conversationId: convIds[c],
         model: models[c % models.length],
-        inputTokens: input,
-        outputTokens: output,
-        cacheReadTokens: cacheRead || null,
-        cacheWriteTokens: Math.random() > 0.6 ? Math.floor(Math.random() * 2000) : null,
+        toolName: ["Shell", "Read", "Write", "Grep"][Math.floor(Math.random() * 4)],
+        toolDuration: 100 + Math.floor(Math.random() * 5000),
+      });
+
+      if (t % 3 === 0) {
+        records.push({
+          timestamp: new Date(ts.getTime() + 1000).toISOString(),
+          event: "preCompact",
+          conversationId: convIds[c],
+          model: models[c % models.length],
+          contextTokens: ctxTokens,
+          contextWindowSize: ctxWindow,
+          contextUsagePercent: Math.round((ctxTokens / ctxWindow) * 100),
+          messageCount: 10 + t * 2,
+        });
+      }
+    }
+
+    records.push({
+      timestamp: new Date(baseDate.getTime() + c * 86400000 + turns * 180000).toISOString(),
+      event: "stop",
+      conversationId: convIds[c],
+      model: models[c % models.length],
+      status: "completed",
+      loopCount: 0,
+    });
+
+    if (c === 1) {
+      records.push({
+        timestamp: new Date(baseDate.getTime() + c * 86400000 + (turns - 2) * 180000).toISOString(),
+        event: "guard",
+        conversationId: convIds[c],
+        guardEvent: "warn",
+        guardLevel: "warn",
+        guardDetector: "repeated_tool_calls",
       });
     }
   }
   return records;
 }
 
+interface ConvSummary {
+  events: number;
+  toolCalls: number;
+  compactions: number;
+  maxContextTokens: number;
+  maxContextPercent: number;
+  models: Set<string>;
+  status: string;
+  guardWarns: number;
+  guardBlocks: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+interface DaySummary {
+  events: number;
+  toolCalls: number;
+  compactions: number;
+  guardWarns: number;
+  guardBlocks: number;
+}
+
 interface Summary {
-  totalRecords: number;
-  totalInput: number;
-  totalOutput: number;
-  totalCacheRead: number;
-  totalCacheWrite: number;
-  ioRatio: number;
-  cacheReadShare: number;
-  byConversation: Map<
-    string,
-    { turns: number; input: number; output: number; cacheRead: number; models: Set<string> }
-  >;
-  byDay: Map<string, { turns: number; input: number; output: number; cacheRead: number }>;
+  totalEvents: number;
+  totalToolCalls: number;
+  totalCompactions: number;
+  totalGuardWarns: number;
+  totalGuardBlocks: number;
+  byConversation: Map<string, ConvSummary>;
+  byDay: Map<string, DaySummary>;
   warnings: string[];
 }
 
-function summarize(records: TokenRecord[]): Summary {
+function summarize(records: AnyRecord[]): Summary {
   const s: Summary = {
-    totalRecords: records.length,
-    totalInput: 0,
-    totalOutput: 0,
-    totalCacheRead: 0,
-    totalCacheWrite: 0,
-    ioRatio: 0,
-    cacheReadShare: 0,
+    totalEvents: records.length,
+    totalToolCalls: 0,
+    totalCompactions: 0,
+    totalGuardWarns: 0,
+    totalGuardBlocks: 0,
     byConversation: new Map(),
     byDay: new Map(),
     warnings: [],
   };
 
   for (const r of records) {
-    const inp = r.inputTokens || 0;
-    const out = r.outputTokens || 0;
-    const cr = r.cacheReadTokens || 0;
-    const cw = r.cacheWriteTokens || 0;
+    const conv = r.conversationId || r.conversation_id || "unknown";
+    const event = r.event || "unknown";
 
-    s.totalInput += inp;
-    s.totalOutput += out;
-    s.totalCacheRead += cr;
-    s.totalCacheWrite += cw;
-
-    const conv = r.conversationId;
-    if (!s.byConversation.has(conv))
+    if (!s.byConversation.has(conv)) {
       s.byConversation.set(conv, {
-        turns: 0,
-        input: 0,
-        output: 0,
-        cacheRead: 0,
+        events: 0,
+        toolCalls: 0,
+        compactions: 0,
+        maxContextTokens: 0,
+        maxContextPercent: 0,
         models: new Set(),
+        status: "",
+        guardWarns: 0,
+        guardBlocks: 0,
+        inputTokens: 0,
+        outputTokens: 0,
       });
+    }
     const ce = s.byConversation.get(conv)!;
-    ce.turns++;
-    ce.input += inp;
-    ce.output += out;
-    ce.cacheRead += cr;
-    ce.models.add(r.model);
+    ce.events++;
+    if (r.model) ce.models.add(r.model);
 
-    const day = r.timestamp.slice(0, 10);
-    if (!s.byDay.has(day)) s.byDay.set(day, { turns: 0, input: 0, output: 0, cacheRead: 0 });
+    const day = r.timestamp?.slice(0, 10) || "unknown";
+    if (!s.byDay.has(day))
+      s.byDay.set(day, {
+        events: 0,
+        toolCalls: 0,
+        compactions: 0,
+        guardWarns: 0,
+        guardBlocks: 0,
+      });
     const de = s.byDay.get(day)!;
-    de.turns++;
-    de.input += inp;
-    de.output += out;
-    de.cacheRead += cr;
+    de.events++;
+
+    if (event === "postToolUse" || r.toolName) {
+      s.totalToolCalls++;
+      ce.toolCalls++;
+      de.toolCalls++;
+    }
+
+    if (event === "preCompact") {
+      s.totalCompactions++;
+      ce.compactions++;
+      de.compactions++;
+      if (r.contextTokens && r.contextTokens > ce.maxContextTokens)
+        ce.maxContextTokens = r.contextTokens;
+      if (r.contextUsagePercent && r.contextUsagePercent > ce.maxContextPercent)
+        ce.maxContextPercent = r.contextUsagePercent;
+    }
+
+    if (event === "stop" && r.status) ce.status = r.status;
+
+    if (event === "guard" || r.guardEvent) {
+      const level = r.guardLevel || r.guardEvent || "";
+      if (level === "warn") {
+        s.totalGuardWarns++;
+        ce.guardWarns++;
+        de.guardWarns++;
+      }
+      if (level === "block") {
+        s.totalGuardBlocks++;
+        ce.guardBlocks++;
+        de.guardBlocks++;
+      }
+    }
+
+    if (r.inputTokens) ce.inputTokens += r.inputTokens;
+    if (r.outputTokens) ce.outputTokens += r.outputTokens;
   }
 
-  s.ioRatio = s.totalOutput > 0 ? s.totalInput / s.totalOutput : 0;
-  s.cacheReadShare = s.totalInput > 0 ? s.totalCacheRead / s.totalInput : 0;
-
-  if (s.ioRatio > 10)
-    s.warnings.push(
-      `⚠ High input/output ratio (${s.ioRatio.toFixed(1)}x) — context may be bloated.`,
-    );
-  if (s.totalInput > 10000 && s.cacheReadShare < 0.2)
-    s.warnings.push(
-      `⚠ Low cache-read share (${(s.cacheReadShare * 100).toFixed(1)}%) — consider a stable system prompt to improve caching.`,
-    );
-
   for (const [convId, ce] of s.byConversation) {
-    if (ce.turns > 30)
+    if (ce.compactions >= 5)
       s.warnings.push(
-        `⚠ Long conversation "${convId}" (${ce.turns} turns) — consider splitting into focused tasks.`,
+        `⚠ Conversation "${convId}" had ${ce.compactions} compactions — context is filling up fast.`,
       );
-    const convIoRatio = ce.output > 0 ? ce.input / ce.output : 0;
-    if (convIoRatio > 15)
+    if (ce.maxContextPercent >= 90)
+      s.warnings.push(`⚠ Conversation "${convId}" reached ${ce.maxContextPercent}% context usage.`);
+    if (ce.toolCalls > 100)
       s.warnings.push(
-        `⚠ Conversation "${convId}" has very high I/O ratio (${convIoRatio.toFixed(1)}x).`,
+        `⚠ Conversation "${convId}" made ${ce.toolCalls} tool calls — may be looping.`,
+      );
+    if (ce.guardBlocks > 0)
+      s.warnings.push(
+        `⚠ Conversation "${convId}" was blocked ${ce.guardBlocks} time(s) by the guard.`,
       );
   }
 
   return s;
 }
 
-function formatNumber(n: number): string {
+function fmt(n: number): string {
   return n.toLocaleString("en-US");
 }
 
@@ -206,31 +295,42 @@ function printReport(s: Summary) {
   console.log("  Token Usage Report");
   console.log("═══════════════════════════════════════\n");
 
-  console.log(`Total turns:        ${formatNumber(s.totalRecords)}`);
-  console.log(`Total input tokens: ${formatNumber(s.totalInput)}`);
-  console.log(`Total output tokens:${formatNumber(s.totalOutput)}`);
-  console.log(`Cache read tokens:  ${formatNumber(s.totalCacheRead)}`);
-  console.log(`Cache write tokens: ${formatNumber(s.totalCacheWrite)}`);
-  console.log(`I/O ratio:          ${s.ioRatio.toFixed(2)}x`);
-  console.log(`Cache-read share:   ${(s.cacheReadShare * 100).toFixed(1)}%`);
+  console.log(`Total events:       ${fmt(s.totalEvents)}`);
+  console.log(`Total tool calls:   ${fmt(s.totalToolCalls)}`);
+  console.log(`Total compactions:  ${fmt(s.totalCompactions)}`);
+  console.log(`Guard warnings:     ${fmt(s.totalGuardWarns)}`);
+  console.log(`Guard blocks:       ${fmt(s.totalGuardBlocks)}`);
 
   console.log("\n── Per Conversation ──\n");
-  console.log("  Conversation            Turns    Input     Output   Cache-R  I/O    Models");
-  console.log("  ───────────────────────────────────────────────────────────────────────────");
+  console.log(
+    "  Conversation            Events  Tools  Compacts  MaxCtx%  Status     Guards  Models",
+  );
+  console.log(
+    "  ──────────────────────────────────────────────────────────────────────────────────────",
+  );
   for (const [convId, ce] of s.byConversation) {
-    const ratio = ce.output > 0 ? (ce.input / ce.output).toFixed(1) : "-";
     const id = convId.length > 20 ? convId.slice(0, 17) + "…" : convId.padEnd(20);
+    const guards =
+      ce.guardWarns + ce.guardBlocks > 0 ? `${ce.guardWarns}w/${ce.guardBlocks}b` : "-";
     console.log(
-      `  ${id}  ${String(ce.turns).padStart(5)}  ${formatNumber(ce.input).padStart(8)}  ${formatNumber(ce.output).padStart(8)}  ${formatNumber(ce.cacheRead).padStart(7)}  ${String(ratio).padStart(5)}x  ${Array.from(ce.models).join(", ")}`,
+      `  ${id}  ${String(ce.events).padStart(6)}  ${String(ce.toolCalls).padStart(5)}  ${String(ce.compactions).padStart(8)}  ${String(
+        ce.maxContextPercent || "-",
+      )
+        .toString()
+        .padStart(
+          7,
+        )}  ${(ce.status || "-").padEnd(9)}  ${guards.padStart(6)}  ${Array.from(ce.models).join(", ")}`,
     );
   }
 
   console.log("\n── Per Day ──\n");
-  console.log("  Date          Turns    Input     Output   Cache-R");
-  console.log("  ─────────────────────────────────────────────────");
+  console.log("  Date          Events  Tools  Compacts  Guards");
+  console.log("  ─────────────────────────────────────────────");
   for (const [day, de] of s.byDay) {
+    const guards =
+      de.guardWarns + de.guardBlocks > 0 ? `${de.guardWarns}w/${de.guardBlocks}b` : "-";
     console.log(
-      `  ${day}    ${String(de.turns).padStart(5)}  ${formatNumber(de.input).padStart(8)}  ${formatNumber(de.output).padStart(8)}  ${formatNumber(de.cacheRead).padStart(7)}`,
+      `  ${day}    ${String(de.events).padStart(6)}  ${String(de.toolCalls).padStart(5)}  ${String(de.compactions).padStart(8)}  ${guards.padStart(6)}`,
     );
   }
 
@@ -246,7 +346,7 @@ function printReport(s: Summary) {
 
 function main() {
   const args = process.argv.slice(2);
-  let records: TokenRecord[] = [];
+  let records: AnyRecord[] = [];
 
   if (args.includes("--sample")) {
     records = generateSampleData();
