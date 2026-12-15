@@ -6,20 +6,24 @@
  * sessions and responds with warnings or blocks before tokens are burned.
  *
  * Hook events handled:
- *   preToolUse        — repeated identical tool calls, session budget
- *   postToolUse       — large tool outputs, record call outcomes
- *   postToolUseFailure — repeated shell failures, record call outcomes
- *   preCompact        — context growing too large
- *   stop              — session summary, cleanup
+ *   preToolUse           — repeated identical tool calls, session budget
+ *   postToolUse          — large tool outputs, record call outcomes
+ *   postToolUseFailure   — repeated shell failures, record call outcomes
+ *   afterShellExecution  — record actual shell output for outcome tracking
+ *   preCompact           — context growing too large
+ *   stop                 — session summary, cleanup
  *
  * Response mechanisms (per Cursor hooks spec):
  *   preToolUse:  { permission: "deny", user_message, agent_message }
  *   postToolUse: { additional_context }
  *   preCompact:  { user_message }
- *   stop:        { followup_message } (only on error, within loop_limit)
+ *   stop:        (logs session summary)
  *
  * Per-session state is stored in output/guard-state/<conversation_id>.json.
  * Guard events are appended to the token-usage JSONL for the report.
+ *
+ * Debug: set CONTEXT_KIT_GUARD_DEBUG=1 or "debug": true in guard-config.json
+ * to log raw hook payloads to output/guard-state/debug.log.
  */
 
 import * as fs from "fs";
@@ -31,6 +35,7 @@ const OUT_DIR = path.join(KIT_ROOT, "output");
 const STATE_DIR = path.join(OUT_DIR, "guard-state");
 const JSONL_PATH = path.join(OUT_DIR, "token-usage.jsonl");
 const CONFIG_PATH = path.join(KIT_ROOT, "guard-config.json");
+const DEBUG_LOG_PATH = path.join(STATE_DIR, "debug.log");
 
 export interface RepeatedToolCallsConfig {
   enabled: boolean;
@@ -43,6 +48,7 @@ export interface RepeatedToolCallsConfig {
 
 export interface GuardConfig {
   enabled: boolean;
+  debug?: boolean;
   repeatedToolCalls: RepeatedToolCallsConfig;
   repeatedShellFailures: {
     enabled: boolean;
@@ -132,6 +138,18 @@ const DEFAULT_REPEATED_TOOL_CALLS: RepeatedToolCallsConfig = {
   ignoreTools: DEFAULT_IGNORE_TOOLS,
   ignoreToolPatterns: DEFAULT_IGNORE_PATTERNS,
 };
+
+function isDebugEnabled(config: GuardConfig): boolean {
+  return !!(config.debug || process.env.CONTEXT_KIT_GUARD_DEBUG === "1");
+}
+
+function debugLog(config: GuardConfig, ...args: unknown[]): void {
+  if (!isDebugEnabled(config)) return;
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  const ts = new Date().toISOString();
+  const line = `[${ts}] ${args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")}\n`;
+  fs.appendFileSync(DEBUG_LOG_PATH, line);
+}
 
 export function loadConfig(configPath: string = CONFIG_PATH): GuardConfig {
   const defaults: GuardConfig = {
@@ -224,6 +242,10 @@ export function toolFingerprint(input: Record<string, unknown>): string {
   return sig;
 }
 
+export function shellFingerprint(command: string): string {
+  return `Shell:${command}`;
+}
+
 export function hashOutput(output: string): string {
   return crypto.createHash("sha256").update(output).digest("hex").slice(0, 16);
 }
@@ -237,6 +259,23 @@ export function isReadOnlyTool(
   if (ignoreTools.some((t) => t.toLowerCase() === lower)) return true;
   if (ignoreToolPatterns.some((p) => new RegExp(p, "i").test(toolName))) return true;
   return false;
+}
+
+/**
+ * Extract the best available output string from a hook input payload.
+ *
+ * postToolUse:         tool_output (JSON-stringified, NOT raw terminal text)
+ * afterShellExecution: output (raw terminal text — the real deal for Shell)
+ * postToolUseFailure:  error_message
+ */
+export function extractOutput(input: Record<string, unknown>): string {
+  const output = (input.output as string) || "";
+  if (output) return output;
+
+  const toolOutput = (input.tool_output as string) || "";
+  if (toolOutput) return toolOutput;
+
+  return (input.error_message as string) || "";
 }
 
 export function checkRepeatedToolCalls(
@@ -264,28 +303,36 @@ export function checkRepeatedToolCalls(
     state.recentCalls = state.recentCalls.slice(-maxHistory);
   }
 
-  const staleRepeatCount = countStaleRepeats(
+  const { confirmedStale, totalMatches } = countStaleRepeats(
     fp,
     state.recentCalls,
     config.repeatedToolCalls.windowSize,
   );
 
+  debugLog(config, "checkRepeatedToolCalls", {
+    fp: fp.slice(0, 60),
+    readOnly,
+    confirmedStale,
+    totalMatches,
+    toolUseId,
+  });
+
   if (readOnly) {
-    if (staleRepeatCount >= config.repeatedToolCalls.warnAfter) {
-      const msg = `WARNING: Same read-only call (${toolName}) repeated ${staleRepeatCount} times with identical results — no new information. Try a different query or approach.`;
+    if (confirmedStale >= config.repeatedToolCalls.warnAfter) {
+      const msg = `WARNING: Same read-only call (${toolName}) repeated ${confirmedStale} times with identical results — no new information. Try a different query or approach.`;
       state.warnings.push(`repeated_tool_calls:readonly:${fp.slice(0, 60)}`);
       return { level: "warn", detector: "repeated_tool_calls", message: msg };
     }
     return { level: "ok", detector: "repeated_tool_calls", message: "" };
   }
 
-  if (staleRepeatCount >= config.repeatedToolCalls.blockAfter) {
-    const msg = `BLOCKED: Repeated identical tool call detected (${staleRepeatCount}x with same result in last ${config.repeatedToolCalls.windowSize} calls). You are looping. Start a new chat or change your approach.`;
+  if (confirmedStale >= config.repeatedToolCalls.blockAfter) {
+    const msg = `BLOCKED: Repeated identical tool call detected (${confirmedStale}x with same result in last ${config.repeatedToolCalls.windowSize} calls). You are looping. Start a new chat or change your approach.`;
     state.blocks.push(`repeated_tool_calls:${fp.slice(0, 60)}`);
     return { level: "block", detector: "repeated_tool_calls", message: msg };
   }
-  if (staleRepeatCount >= config.repeatedToolCalls.warnAfter) {
-    const msg = `WARNING: You've made the same tool call ${staleRepeatCount} times with identical results. You may be looping. Try a different approach or use build_context_bundle to narrow scope.`;
+  if (totalMatches >= config.repeatedToolCalls.warnAfter) {
+    const msg = `WARNING: You've made the same tool call ${totalMatches} times recently. You may be looping. Try a different approach or use build_context_bundle to narrow scope.`;
     state.warnings.push(`repeated_tool_calls:${fp.slice(0, 60)}`);
     return { level: "warn", detector: "repeated_tool_calls", message: msg };
   }
@@ -293,34 +340,49 @@ export function checkRepeatedToolCalls(
 }
 
 /**
- * Count consecutive stale repeats of a fingerprint in the recent window.
+ * Count stale repeats of a fingerprint in the recent window.
  *
- * A call is "stale" if:
- *   - It has the same fingerprint AND
- *   - Its recorded result hash matches the most recent resolved hash for
- *     that fingerprint (identical call + identical result = no progress).
- *   - OR it has no recorded result yet (null hash — conservative fallback).
+ * Returns two values:
+ *   confirmedStale — calls with the same fingerprint AND a positively
+ *     confirmed identical result hash. Used for DENY decisions.
+ *   totalMatches — all calls with the same fingerprint regardless of
+ *     whether a result was recorded. Used for WARN decisions.
  *
- * When a different result hash is found, the consecutive count resets to 0.
+ * A call with resultHash === null (outcome unknown) is NOT counted as
+ * confirmedStale. It IS counted in totalMatches for conservative warnings.
+ *
+ * When a call has a result hash different from the latest resolved hash,
+ * both counters reset (that's progress).
  */
-export function countStaleRepeats(fp: string, recentCalls: RecentCall[], window: number): number {
+export function countStaleRepeats(
+  fp: string,
+  recentCalls: RecentCall[],
+  window: number,
+): { confirmedStale: number; totalMatches: number } {
   const windowCalls = recentCalls.slice(-window);
-
   const lastResolvedHash = findLastResolvedHash(fp, recentCalls);
 
-  let staleCount = 0;
+  let confirmedStale = 0;
+  let totalMatches = 0;
+
   for (const call of windowCalls) {
     if (call.fingerprint !== fp) continue;
 
-    if (lastResolvedHash === null) {
-      staleCount++;
-    } else if (call.resultHash === null || call.resultHash === lastResolvedHash) {
-      staleCount++;
+    if (call.resultHash === null) {
+      totalMatches++;
+      if (lastResolvedHash !== null) {
+        confirmedStale++;
+      }
+    } else if (lastResolvedHash === null || call.resultHash === lastResolvedHash) {
+      confirmedStale++;
+      totalMatches++;
     } else {
-      staleCount = 0;
+      confirmedStale = 0;
+      totalMatches = 0;
     }
   }
-  return staleCount;
+
+  return { confirmedStale, totalMatches };
 }
 
 function findLastResolvedHash(fp: string, calls: RecentCall[]): string | null {
@@ -332,7 +394,11 @@ function findLastResolvedHash(fp: string, calls: RecentCall[]): string | null {
   return null;
 }
 
-export function recordCallOutcome(state: SessionState, input: Record<string, unknown>): void {
+export function recordCallOutcome(
+  config: GuardConfig,
+  state: SessionState,
+  input: Record<string, unknown>,
+): void {
   const toolUseId = (input.tool_use_id as string) || "";
   let fp: string;
   if (toolUseId && state.pendingToolUseIds[toolUseId]) {
@@ -342,8 +408,20 @@ export function recordCallOutcome(state: SessionState, input: Record<string, unk
     fp = toolFingerprint(input);
   }
 
-  const output = (input.tool_output as string) || (input.error_message as string) || "";
-  const rh = hashOutput(output);
+  const output = extractOutput(input);
+  const rh = output ? hashOutput(output) : null;
+
+  debugLog(config, "recordCallOutcome", {
+    event: input.hook_event_name,
+    fp: fp.slice(0, 60),
+    toolUseId: toolUseId.slice(0, 20),
+    outputLen: output.length,
+    outputPreview: output.slice(0, 80),
+    resultHash: rh,
+    inputKeys: Object.keys(input).sort(),
+  });
+
+  if (rh === null) return;
 
   for (let i = state.recentCalls.length - 1; i >= 0; i--) {
     if (state.recentCalls[i].fingerprint === fp && state.recentCalls[i].resultHash === null) {
@@ -356,6 +434,38 @@ export function recordCallOutcome(state: SessionState, input: Record<string, unk
   if (pendingKeys.length > 50) {
     const toRemove = pendingKeys.slice(0, pendingKeys.length - 50);
     for (const k of toRemove) delete state.pendingToolUseIds[k];
+  }
+}
+
+/**
+ * Handle afterShellExecution: record the actual terminal output
+ * as the outcome of the most recent pending Shell call with this command.
+ */
+export function recordShellOutcome(
+  config: GuardConfig,
+  state: SessionState,
+  input: Record<string, unknown>,
+): void {
+  const command = (input.command as string) || "";
+  const output = (input.output as string) || "";
+  const fp = shellFingerprint(command);
+  const rh = output ? hashOutput(output) : null;
+
+  debugLog(config, "recordShellOutcome", {
+    fp: fp.slice(0, 60),
+    outputLen: output.length,
+    outputPreview: output.slice(0, 80),
+    resultHash: rh,
+    inputKeys: Object.keys(input).sort(),
+  });
+
+  if (rh === null) return;
+
+  for (let i = state.recentCalls.length - 1; i >= 0; i--) {
+    if (state.recentCalls[i].fingerprint === fp && state.recentCalls[i].resultHash === null) {
+      state.recentCalls[i].resultHash = rh;
+      break;
+    }
   }
 }
 
@@ -536,7 +646,7 @@ export function handlePostToolUse(
 ): Record<string, unknown> {
   if ((input.tool_name as string) === "Shell") state.consecutiveShellFailures = 0;
 
-  recordCallOutcome(state, input);
+  recordCallOutcome(config, state, input);
 
   const result = checkLargeOutput(config, state, input);
   if (result.level !== "ok") {
@@ -551,13 +661,22 @@ export function handlePostToolUseFailure(
   state: SessionState,
   input: Record<string, unknown>,
 ): Record<string, unknown> {
-  recordCallOutcome(state, input);
+  recordCallOutcome(config, state, input);
 
   const result = checkShellFailure(config, state, input);
   if (result.level !== "ok") {
     logGuardEvent(state.conversationId, (input.model as string) || "", result);
     return { additional_context: result.message };
   }
+  return {};
+}
+
+export function handleAfterShellExecution(
+  config: GuardConfig,
+  state: SessionState,
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  recordShellOutcome(config, state, input);
   return {};
 }
 
@@ -606,6 +725,17 @@ async function main() {
     return;
   }
 
+  debugLog(config, "hook_event", {
+    event: input.hook_event_name,
+    keys: Object.keys(input).sort(),
+    tool_name: input.tool_name,
+    tool_use_id: ((input.tool_use_id as string) || "").slice(0, 20),
+    command: ((input.command as string) || "").slice(0, 80),
+    output_len: ((input.output as string) || "").length,
+    tool_output_len: ((input.tool_output as string) || "").length,
+    error_message_len: ((input.error_message as string) || "").length,
+  });
+
   const conversationId = (input.conversation_id as string) || "unknown";
   const event = (input.hook_event_name as string) || "";
   const state = loadState(conversationId);
@@ -622,6 +752,9 @@ async function main() {
     case "postToolUseFailure":
       response = handlePostToolUseFailure(config, state, input);
       break;
+    case "afterShellExecution":
+      response = handleAfterShellExecution(config, state, input);
+      break;
     case "preCompact":
       response = handlePreCompact(config, state, input);
       break;
@@ -629,6 +762,7 @@ async function main() {
       response = handleStop(config, state, input);
       break;
     default:
+      debugLog(config, "unhandled_event", event);
       break;
   }
 

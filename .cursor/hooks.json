@@ -19,6 +19,11 @@
         "command": "node tools/context-kit/dist/guard.js"
       }
     ],
+    "afterShellExecution": [
+      {
+        "command": "node tools/context-kit/dist/guard.js"
+      }
+    ],
     "preCompact": [
       {
         "command": "node tools/context-kit/dist/guard.js"
