@@ -262,20 +262,44 @@ export function isReadOnlyTool(
 }
 
 /**
- * Extract the best available output string from a hook input payload.
+ * Extract the canonical output string from a hook input payload.
  *
- * postToolUse:         tool_output (JSON-stringified, NOT raw terminal text)
- * afterShellExecution: output (raw terminal text — the real deal for Shell)
- * postToolUseFailure:  error_message
+ * For Shell calls, postToolUse wraps the terminal text in a JSON envelope
+ * like {"output":"test\n","exitCode":0}. We unwrap it so the hash matches
+ * the raw output from afterShellExecution.
+ *
+ * Priority: output (afterShellExecution) > unwrapped tool_output > raw
+ * tool_output > error_message.
  */
 export function extractOutput(input: Record<string, unknown>): string {
-  const output = (input.output as string) || "";
-  if (output) return output;
+  const rawOutput = (input.output as string) || "";
+  if (rawOutput) return rawOutput;
 
   const toolOutput = (input.tool_output as string) || "";
-  if (toolOutput) return toolOutput;
+  if (toolOutput) {
+    const unwrapped = unwrapShellToolOutput(toolOutput);
+    if (unwrapped !== null) return unwrapped;
+    return toolOutput;
+  }
 
   return (input.error_message as string) || "";
+}
+
+/**
+ * If tool_output is a JSON string with an "output" field (Shell wrapper),
+ * return that inner value. Otherwise return null.
+ */
+export function unwrapShellToolOutput(toolOutput: string): string | null {
+  if (!toolOutput.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(toolOutput);
+    if (typeof parsed === "object" && parsed !== null && typeof parsed.output === "string") {
+      return parsed.output;
+    }
+  } catch {
+    // not JSON
+  }
+  return null;
 }
 
 export function checkRepeatedToolCalls(
@@ -401,11 +425,25 @@ export function recordCallOutcome(
 ): void {
   const toolUseId = (input.tool_use_id as string) || "";
   let fp: string;
+  let matchIdx = -1;
+
   if (toolUseId && state.pendingToolUseIds[toolUseId]) {
     fp = state.pendingToolUseIds[toolUseId];
     delete state.pendingToolUseIds[toolUseId];
+    for (let i = state.recentCalls.length - 1; i >= 0; i--) {
+      if (state.recentCalls[i].fingerprint === fp) {
+        matchIdx = i;
+        break;
+      }
+    }
   } else {
     fp = toolFingerprint(input);
+    for (let i = state.recentCalls.length - 1; i >= 0; i--) {
+      if (state.recentCalls[i].fingerprint === fp && state.recentCalls[i].resultHash === null) {
+        matchIdx = i;
+        break;
+      }
+    }
   }
 
   const output = extractOutput(input);
@@ -414,20 +452,18 @@ export function recordCallOutcome(
   debugLog(config, "recordCallOutcome", {
     event: input.hook_event_name,
     fp: fp.slice(0, 60),
-    toolUseId: toolUseId.slice(0, 20),
+    toolUseId,
+    matchIdx,
+    alreadySet: matchIdx >= 0 ? state.recentCalls[matchIdx].resultHash : null,
     outputLen: output.length,
     outputPreview: output.slice(0, 80),
     resultHash: rh,
-    inputKeys: Object.keys(input).sort(),
   });
 
-  if (rh === null) return;
+  if (rh === null || matchIdx < 0) return;
 
-  for (let i = state.recentCalls.length - 1; i >= 0; i--) {
-    if (state.recentCalls[i].fingerprint === fp && state.recentCalls[i].resultHash === null) {
-      state.recentCalls[i].resultHash = rh;
-      break;
-    }
+  if (state.recentCalls[matchIdx].resultHash === null) {
+    state.recentCalls[matchIdx].resultHash = rh;
   }
 
   const pendingKeys = Object.keys(state.pendingToolUseIds);
@@ -729,7 +765,7 @@ async function main() {
     event: input.hook_event_name,
     keys: Object.keys(input).sort(),
     tool_name: input.tool_name,
-    tool_use_id: ((input.tool_use_id as string) || "").slice(0, 20),
+    tool_use_id: (input.tool_use_id as string) || "",
     command: ((input.command as string) || "").slice(0, 80),
     output_len: ((input.output as string) || "").length,
     tool_output_len: ((input.tool_output as string) || "").length,

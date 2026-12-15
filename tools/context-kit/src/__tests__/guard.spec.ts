@@ -19,6 +19,8 @@ import {
   recordCallOutcome,
   recordShellOutcome,
   countStaleRepeats,
+  unwrapShellToolOutput,
+  extractOutput,
 } from "../guard";
 import * as fs from "fs";
 import * as path from "path";
@@ -110,6 +112,70 @@ describe("hashOutput", () => {
   it("produces consistent hashes", () => {
     expect(hashOutput("hello")).toBe(hashOutput("hello"));
     expect(hashOutput("hello")).not.toBe(hashOutput("world"));
+  });
+});
+
+describe("unwrapShellToolOutput", () => {
+  it("extracts output from Shell JSON wrapper", () => {
+    const wrapped = JSON.stringify({ output: "test\n", exitCode: 0 });
+    expect(unwrapShellToolOutput(wrapped)).toBe("test\n");
+  });
+
+  it("returns null for non-JSON strings", () => {
+    expect(unwrapShellToolOutput("plain text")).toBeNull();
+  });
+
+  it("returns null for JSON without output field", () => {
+    expect(unwrapShellToolOutput(JSON.stringify({ foo: "bar" }))).toBeNull();
+  });
+
+  it("returns null for empty string", () => {
+    expect(unwrapShellToolOutput("")).toBeNull();
+  });
+});
+
+describe("extractOutput", () => {
+  it("prefers raw output field (afterShellExecution)", () => {
+    expect(extractOutput({ output: "raw", tool_output: '{"output":"wrapped"}' })).toBe("raw");
+  });
+
+  it("unwraps Shell tool_output JSON", () => {
+    const r = extractOutput({ tool_output: '{"output":"test\\n","exitCode":0}' });
+    expect(r).toBe("test\n");
+  });
+
+  it("falls back to raw tool_output if not Shell JSON", () => {
+    expect(extractOutput({ tool_output: "plain result" })).toBe("plain result");
+  });
+
+  it("falls back to error_message", () => {
+    expect(extractOutput({ error_message: "boom" })).toBe("boom");
+  });
+});
+
+describe("hash consistency: afterShellExecution vs postToolUse", () => {
+  it("produces the same hash for the same Shell output regardless of event", () => {
+    const rawOutput = "test\n";
+    const shellJson = JSON.stringify({ output: rawOutput, exitCode: 0 });
+
+    const afterShellResult = extractOutput({ output: rawOutput });
+    const postToolResult = extractOutput({ tool_output: shellJson });
+
+    expect(afterShellResult).toBe(postToolResult);
+    expect(hashOutput(afterShellResult)).toBe(hashOutput(postToolResult));
+  });
+
+  it("produces the same hash for different exitCodes with same output", () => {
+    const rawOutput = "1797357759924510000\n";
+    const json0 = JSON.stringify({ output: rawOutput, exitCode: 0 });
+    const json1 = JSON.stringify({ output: rawOutput, exitCode: 1 });
+
+    expect(hashOutput(extractOutput({ tool_output: json0 }))).toBe(
+      hashOutput(extractOutput({ tool_output: json1 })),
+    );
+    expect(hashOutput(extractOutput({ output: rawOutput }))).toBe(
+      hashOutput(extractOutput({ tool_output: json0 })),
+    );
   });
 });
 
@@ -549,6 +615,98 @@ describe("end-to-end: test 2 reproduction (date +%s%N 6x with different outputs)
       recordShellOutcome(cfg, state, { command: "echo test", output: "test\n" });
       if (i >= 4) expect(preResult.level).toBe("block");
     }
+  });
+});
+
+describe("hash consistency: mixed event ordering with real Cursor payloads", () => {
+  it("afterShellExecution then postToolUse: second event does not clobber first hash", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+
+    checkRepeatedToolCalls(cfg, state, {
+      tool_name: "Shell",
+      tool_input: { command: "echo test" },
+      tool_use_id: "6d7e4438-cbc3-426b-9fa3-abc123",
+    });
+
+    recordShellOutcome(cfg, state, {
+      command: "echo test",
+      output: "test\n",
+    });
+
+    const hashAfterShell = state.recentCalls[0].resultHash;
+    expect(hashAfterShell).not.toBeNull();
+
+    recordCallOutcome(cfg, state, {
+      tool_name: "Shell",
+      tool_input: { command: "echo test" },
+      tool_use_id: "6d7e4438-cbc3-426b-9fa3-abc123",
+      tool_output: '{"output":"test\\n","exitCode":0}',
+    });
+
+    expect(state.recentCalls[0].resultHash).toBe(hashAfterShell);
+  });
+
+  it("postToolUse then afterShellExecution: hashes are consistent", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+
+    checkRepeatedToolCalls(cfg, state, {
+      tool_name: "Shell",
+      tool_input: { command: "echo test" },
+      tool_use_id: "aaa-111",
+    });
+
+    recordCallOutcome(cfg, state, {
+      tool_name: "Shell",
+      tool_input: { command: "echo test" },
+      tool_use_id: "aaa-111",
+      tool_output: '{"output":"test\\n","exitCode":0}',
+    });
+
+    const hashFromPostTool = state.recentCalls[0].resultHash;
+    expect(hashFromPostTool).not.toBeNull();
+
+    recordShellOutcome(cfg, state, {
+      command: "echo test",
+      output: "test\n",
+    });
+
+    expect(state.recentCalls[0].resultHash).toBe(hashFromPostTool);
+    expect(hashFromPostTool).toBe(hashOutput("test\n"));
+  });
+
+  it("mixed ordering across calls: identical output produces identical hashes", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+
+    checkRepeatedToolCalls(cfg, state, {
+      tool_name: "Shell",
+      tool_input: { command: "echo test" },
+      tool_use_id: "call-1",
+    });
+    recordShellOutcome(cfg, state, { command: "echo test", output: "test\n" });
+    recordCallOutcome(cfg, state, {
+      tool_use_id: "call-1",
+      tool_name: "Shell",
+      tool_input: { command: "echo test" },
+      tool_output: '{"output":"test\\n","exitCode":0}',
+    });
+
+    checkRepeatedToolCalls(cfg, state, {
+      tool_name: "Shell",
+      tool_input: { command: "echo test" },
+      tool_use_id: "call-2",
+    });
+    recordCallOutcome(cfg, state, {
+      tool_use_id: "call-2",
+      tool_name: "Shell",
+      tool_input: { command: "echo test" },
+      tool_output: '{"output":"test\\n","exitCode":0}',
+    });
+    recordShellOutcome(cfg, state, { command: "echo test", output: "test\n" });
+
+    expect(state.recentCalls[0].resultHash).toBe(state.recentCalls[1].resultHash);
   });
 });
 
