@@ -1,44 +1,20 @@
 {
   "version": 1,
   "hooks": {
-    "preToolUse": [
-      {
-        "command": "node tools/context-kit/dist/guard.js"
-      }
-    ],
+    "preToolUse": [{ "command": "npx -y @planwise/context-kit guard" }],
     "postToolUse": [
-      {
-        "command": "node tools/context-kit/dist/guard.js"
-      },
-      {
-        "command": "node tools/context-kit/dist/token-hook.js"
-      }
+      { "command": "npx -y @planwise/context-kit guard" },
+      { "command": "npx -y @planwise/context-kit token-hook" }
     ],
-    "postToolUseFailure": [
-      {
-        "command": "node tools/context-kit/dist/guard.js"
-      }
-    ],
-    "afterShellExecution": [
-      {
-        "command": "node tools/context-kit/dist/guard.js"
-      }
-    ],
+    "postToolUseFailure": [{ "command": "npx -y @planwise/context-kit guard" }],
+    "afterShellExecution": [{ "command": "npx -y @planwise/context-kit guard" }],
     "preCompact": [
-      {
-        "command": "node tools/context-kit/dist/guard.js"
-      },
-      {
-        "command": "node tools/context-kit/dist/token-hook.js"
-      }
+      { "command": "npx -y @planwise/context-kit guard" },
+      { "command": "npx -y @planwise/context-kit token-hook" }
     ],
     "stop": [
-      {
-        "command": "node tools/context-kit/dist/guard.js"
-      },
-      {
-        "command": "node tools/context-kit/dist/token-hook.js"
-      }
+      { "command": "npx -y @planwise/context-kit guard" },
+      { "command": "npx -y @planwise/context-kit token-hook" }
     ]
   }
 }

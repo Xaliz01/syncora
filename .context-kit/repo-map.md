@@ -1,6 +1,6 @@
 # Repo Map
 
-Generated: 2026-12-14T20:49:55.035Z
+Generated: 2026-12-15T18:40:30.475Z
 
 ## Modules
 
@@ -47,8 +47,15 @@ Generated: 2026-12-14T20:49:55.035Z
 | TechniciansModule | 5 | 0 | 2 |
 | TrialTestDataModule | 10 | 0 | 4 |
 | UsersModule | 1 | 0 | 6 |
+| ProbeModule | 0 | 1 | 0 |
 
 ## Controllers & Routes
+
+### HealthController `/`
+
+| Method | Path | Handler | Permissions |
+|--------|------|---------|-------------|
+| GET | `//health` | getHealth | - |
 
 ### AccountController `/account`
 
@@ -565,69 +572,75 @@ Guards: JwtAuthGuard, AdminRoleGuard
 
 | Name | Kind | File |
 |------|------|------|
-| CopilotFieldReportPayload | interface | packages/shared/src/ai-copilot.ts |
-| CopilotCustomerPayload | interface | packages/shared/src/ai-copilot.ts |
-| CopilotQuoteLinePayload | interface | packages/shared/src/ai-copilot.ts |
-| CopilotQuotePayload | interface | packages/shared/src/ai-copilot.ts |
-| CopilotNotePayload | interface | packages/shared/src/ai-copilot.ts |
-| CopilotFollowUpPayload | interface | packages/shared/src/ai-copilot.ts |
-| CopilotInterventionStatusPayload | interface | packages/shared/src/ai-copilot.ts |
-| CopilotOpenPayload | interface | packages/shared/src/ai-copilot.ts |
-| CopilotQuoteDecisionPayload | interface | packages/shared/src/ai-copilot.ts |
-| CopilotInvoiceDraftPayload | interface | packages/shared/src/ai-copilot.ts |
-| CopilotQuoteRef | interface | packages/shared/src/ai-copilot.ts |
-| CopilotActionResult | interface | packages/shared/src/ai-copilot.ts |
-| CopilotProposedAction | interface | packages/shared/src/ai-copilot.ts |
-| CopilotSessionResponse | interface | packages/shared/src/ai-copilot.ts |
-| CopilotSessionListResponse | interface | packages/shared/src/ai-copilot.ts |
-| CopilotPageContext | interface | packages/shared/src/ai-copilot.ts |
-| CopilotCreateSessionBody | interface | packages/shared/src/ai-copilot.ts |
-| CopilotActionEdit | interface | packages/shared/src/ai-copilot.ts |
-| CopilotDecideBody | interface | packages/shared/src/ai-copilot.ts |
-| CopilotAllowedIds | interface | packages/shared/src/ai-copilot.ts |
-| CopilotActionType | type | packages/shared/src/ai-copilot.ts |
-| CopilotActionStatus | type | packages/shared/src/ai-copilot.ts |
-| CopilotSessionStatus | type | packages/shared/src/ai-copilot.ts |
-| CopilotDecision | type | packages/shared/src/ai-copilot.ts |
-| AiQuotaLimits | interface | packages/shared/src/ai-quota.ts |
-| AiQuotaStatusResponse | interface | packages/shared/src/ai-quota.ts |
-| AiUsageKey | type | packages/shared/src/ai-quota.ts |
-| AiQuotaTier | type | packages/shared/src/ai-quota.ts |
-| TrackPageviewBody | interface | packages/shared/src/analytics.ts |
-| TrackPageviewResponse | interface | packages/shared/src/analytics.ts |
-| AnalyticsDailyBucket | interface | packages/shared/src/analytics.ts |
-| AnalyticsPathStat | interface | packages/shared/src/analytics.ts |
-| AnalyticsSurfaceStat | interface | packages/shared/src/analytics.ts |
-| AnalyticsCountryStat | interface | packages/shared/src/analytics.ts |
-| PlatformAnalyticsOverviewResponse | interface | packages/shared/src/analytics.ts |
-| PlatformLandingVisit | interface | packages/shared/src/analytics.ts |
-| PlatformLandingVisitsResponse | interface | packages/shared/src/analytics.ts |
-| PlatformDashboardRecentLogin | interface | packages/shared/src/analytics.ts |
-| PlatformDashboardResponse | interface | packages/shared/src/analytics.ts |
-| AnalyticsSurface | type | packages/shared/src/analytics.ts |
-| PlatformLandingToAppVisitsResponse | type | packages/shared/src/analytics.ts |
-| PlatformDashboardVisit | type | packages/shared/src/analytics.ts |
-| AssistantChatRequest | interface | packages/shared/src/assistant.ts |
-| AssistantSuggestion | interface | packages/shared/src/assistant.ts |
-| AssistantChatResponse | interface | packages/shared/src/assistant.ts |
-| AssistantRouteEntry | interface | packages/shared/src/assistant.ts |
-| RegisterBody | interface | packages/shared/src/auth.ts |
-| RegisterAccountBody | interface | packages/shared/src/auth.ts |
-| EmailVerificationRequiredResponse | interface | packages/shared/src/auth.ts |
-| VerifyEmailBody | interface | packages/shared/src/auth.ts |
-| ResendEmailVerificationBody | interface | packages/shared/src/auth.ts |
-| ResendEmailVerificationResponse | interface | packages/shared/src/auth.ts |
-| ForgotPasswordBody | interface | packages/shared/src/auth.ts |
-| ForgotPasswordResponse | interface | packages/shared/src/auth.ts |
-| ResetPasswordBody | interface | packages/shared/src/auth.ts |
-| ResetPasswordResponse | interface | packages/shared/src/auth.ts |
-| OnboardingUser | interface | packages/shared/src/auth.ts |
-| OnboardingJwtPayload | interface | packages/shared/src/auth.ts |
-| OnboardingAuthResponse | interface | packages/shared/src/auth.ts |
-| LoginBody | interface | packages/shared/src/auth.ts |
-| ... | ... | (452 more) |
+| PlanwiseProcess | type | services/api/src/process-role.ts |
+| RouteInfo | interface | tools/context-kit/src/generate-map.ts |
+| ControllerInfo | interface | tools/context-kit/src/generate-map.ts |
+| ProviderInfo | interface | tools/context-kit/src/generate-map.ts |
+| FieldInfo | interface | tools/context-kit/src/generate-map.ts |
+| SchemaInfo | interface | tools/context-kit/src/generate-map.ts |
+| SharedTypeInfo | interface | tools/context-kit/src/generate-map.ts |
+| ModuleInfo | interface | tools/context-kit/src/generate-map.ts |
+| RepoMap | interface | tools/context-kit/src/generate-map.ts |
+| RepeatedToolCallsConfig | interface | tools/context-kit/src/guard.ts |
+| GuardConfig | interface | tools/context-kit/src/guard.ts |
+| RecentCall | interface | tools/context-kit/src/guard.ts |
+| SessionState | interface | tools/context-kit/src/guard.ts |
+| GuardResult | interface | tools/context-kit/src/guard.ts |
+| TokenRecord | interface | tools/context-kit/src/token-hook.ts |
+| ManagedOrganizationUser | interface | apps/frontend/lib/admin.api.ts |
+| InviteOrganizationUserPayload | interface | apps/frontend/lib/admin.api.ts |
+| UpdateOrganizationUserPermissionsPayload | interface | apps/frontend/lib/admin.api.ts |
+| CreatePermissionProfilePayload | interface | apps/frontend/lib/admin.api.ts |
+| ApiRequestOptions | interface | apps/frontend/lib/api-client.ts |
+| ApiMethod | type | apps/frontend/lib/api-client.ts |
+| ApiErrorVariant | type | apps/frontend/lib/api-errors.ts |
+| BanFeatureProperties | interface | apps/frontend/lib/ban-address.ts |
+| BanFeature | interface | apps/frontend/lib/ban-address.ts |
+| BanSearchResponse | interface | apps/frontend/lib/ban-address.ts |
+| CreateTemplatePayload | interface | apps/frontend/lib/cases.api.ts |
+| CreateCasePayload | interface | apps/frontend/lib/cases.api.ts |
+| UpdateCasePayload | interface | apps/frontend/lib/cases.api.ts |
+| UpdateInterventionPayload | interface | apps/frontend/lib/cases.api.ts |
+| CreateInterventionTypePayload | type | apps/frontend/lib/cases.api.ts |
+| UpdateInterventionTypePayload | type | apps/frontend/lib/cases.api.ts |
+| CreateInterventionPayload | type | apps/frontend/lib/cases.api.ts |
+| CrispUserIdentity | type | apps/frontend/lib/crisp-client.ts |
+| CreateCustomerPayload | interface | apps/frontend/lib/customers.api.ts |
+| UpdateCustomerPayload | interface | apps/frontend/lib/customers.api.ts |
+| CreateCustomerSitePayload | interface | apps/frontend/lib/customers.api.ts |
+| UpdateCustomerSitePayload | interface | apps/frontend/lib/customers.api.ts |
+| CreateCustomerContactPayload | interface | apps/frontend/lib/customers.api.ts |
+| UpdateCustomerContactPayload | interface | apps/frontend/lib/customers.api.ts |
+| CreateVehiclePayload | interface | apps/frontend/lib/fleet.api.ts |
+| CreateTechnicianPayload | interface | apps/frontend/lib/fleet.api.ts |
+| CreateTeamPayload | interface | apps/frontend/lib/fleet.api.ts |
+| CreateAgencePayload | interface | apps/frontend/lib/fleet.api.ts |
+| HostRoutingResult | type | apps/frontend/lib/host-routing.ts |
+| CreateMaintenanceContractPayload | interface | apps/frontend/lib/maintenance-contracts.api.ts |
+| UpdateMaintenanceContractPayload | interface | apps/frontend/lib/maintenance-contracts.api.ts |
+| MarketingContentPath | type | apps/frontend/lib/marketing-routes.ts |
+| CreateOrderGiverPayload | interface | apps/frontend/lib/order-givers.api.ts |
+| UpdateOrderGiverPayload | interface | apps/frontend/lib/order-givers.api.ts |
+| OrganizationAddressForm | interface | apps/frontend/lib/organization-address.ts |
+| PermissionMetadata | interface | apps/frontend/lib/permissions-catalog.ts |
+| CreateQuotePayload | interface | apps/frontend/lib/quotes.api.ts |
+| UpdateQuotePayload | interface | apps/frontend/lib/quotes.api.ts |
+| SearchResultItem | interface | apps/frontend/lib/search.api.ts |
+| GlobalSearchResponse | interface | apps/frontend/lib/search.api.ts |
+| CreateArticlePayload | interface | apps/frontend/lib/stock.api.ts |
+| UpdateArticlePayload | interface | apps/frontend/lib/stock.api.ts |
+| CreateArticleMovementPayload | interface | apps/frontend/lib/stock.api.ts |
+| AddInterventionArticleUsagePayload | interface | apps/frontend/lib/stock.api.ts |
+| CreateStockLocationPayload | interface | apps/frontend/lib/stock.api.ts |
+| ... | ... | (598 more) |
 
 ## Providers
+
+### interceptor (3)
+
+- HttpAccessLogInterceptor — `packages/shared/src/http-access-log.interceptor.ts`
+- AppVersionInterceptor — `services/api/src/infrastructure/app-version.interceptor.ts`
+- NotifyInterceptor — `services/api/src/infrastructure/notify.interceptor.ts`
 
 ### service (77)
 
@@ -730,11 +743,6 @@ Guards: JwtAuthGuard, AdminRoleGuard
 - PlatformJwtAuthGuard — `services/api/src/infrastructure/platform-jwt-auth.guard.ts`
 - RequirePermissionGuard — `services/api/src/infrastructure/require-permission.guard.ts`
 - SubscriptionAccessGuard — `services/api/src/infrastructure/subscription-access.guard.ts`
-
-### interceptor (2)
-
-- AppVersionInterceptor — `services/api/src/infrastructure/app-version.interceptor.ts`
-- NotifyInterceptor — `services/api/src/infrastructure/notify.interceptor.ts`
 
 ### scheduler (7)
 

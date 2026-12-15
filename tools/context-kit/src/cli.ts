@@ -1,0 +1,252 @@
+#!/usr/bin/env node
+/**
+ * context-kit CLI.
+ *
+ * Usage:
+ *   context-kit init [--root <path>] [--global]
+ *   context-kit generate-map [--root <path>]
+ *   context-kit token-report [--root <path>] [--sample] [--csv <file>]
+ *   context-kit mcp          (starts MCP server on stdio)
+ *   context-kit guard        (hook entry point, reads stdin)
+ *   context-kit token-hook   (hook entry point, reads stdin)
+ */
+
+import * as fs from "fs";
+import * as path from "path";
+import { resolveProjectRoot, ensureDataDir, guardConfigPath } from "./project";
+
+const PACKAGE_NAME = "@planwise/context-kit";
+
+function getArg(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : undefined;
+}
+
+function hasFlag(flag: string): boolean {
+  return process.argv.includes(flag);
+}
+
+function mergeJsonFile(filePath: string, patch: Record<string, unknown>): void {
+  let existing: Record<string, unknown> = {};
+  if (fs.existsSync(filePath)) {
+    try {
+      existing = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+    } catch {
+      /* overwrite corrupt file */
+    }
+  }
+  const merged = deepMerge(existing, patch);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(merged, null, 2) + "\n");
+}
+
+function deepMerge(target: any, source: any): any {
+  const result = { ...target };
+  for (const key of Object.keys(source)) {
+    if (
+      typeof source[key] === "object" &&
+      source[key] !== null &&
+      !Array.isArray(source[key]) &&
+      typeof result[key] === "object" &&
+      result[key] !== null &&
+      !Array.isArray(result[key])
+    ) {
+      result[key] = deepMerge(result[key], source[key]);
+    } else if (Array.isArray(source[key]) && Array.isArray(result[key])) {
+      const existing = new Set(
+        result[key].map((e: any) => (typeof e === "object" ? JSON.stringify(e) : e)),
+      );
+      for (const item of source[key]) {
+        const key2 = typeof item === "object" ? JSON.stringify(item) : item;
+        if (!existing.has(key2)) result[key].push(item);
+      }
+    } else {
+      result[key] = source[key];
+    }
+  }
+  return result;
+}
+
+const DEFAULT_GUARD_CONFIG = {
+  enabled: true,
+  repeatedToolCalls: {
+    enabled: true,
+    windowSize: 8,
+    warnAfter: 3,
+    blockAfter: 5,
+    ignoreTools: [
+      "Read",
+      "read_file",
+      "Grep",
+      "grep",
+      "Glob",
+      "glob",
+      "list_dir",
+      "list_directory",
+      "codebase_search",
+      "file_search",
+      "search_files",
+      "AwaitShell",
+      "GetDynamicTools",
+    ],
+    ignoreToolPatterns: [
+      "^await",
+      "^poll",
+      "^sleep",
+      "^wait",
+      "^read",
+      "^list",
+      "^search",
+      "^find",
+      "^get_",
+      "^check_",
+      "^view_",
+      "^show_",
+    ],
+  },
+  repeatedShellFailures: { enabled: true, warnAfter: 3, blockAfter: 6 },
+  contextGrowth: { enabled: true, warnAtPercent: 75, blockAtPercent: 92, maxCompactions: 4 },
+  largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
+  sessionBudget: { enabled: true, warnAtToolCalls: 80, blockAtToolCalls: 150 },
+};
+
+function mcpJsonPatch(): Record<string, unknown> {
+  return {
+    mcpServers: {
+      "context-kit": {
+        command: "npx",
+        args: ["-y", PACKAGE_NAME, "mcp"],
+      },
+    },
+  };
+}
+
+function hooksJsonPatch(): Record<string, unknown> {
+  const cmd = `npx -y ${PACKAGE_NAME}`;
+  return {
+    version: 1,
+    hooks: {
+      preToolUse: [{ command: `${cmd} guard` }],
+      postToolUse: [{ command: `${cmd} guard` }, { command: `${cmd} token-hook` }],
+      postToolUseFailure: [{ command: `${cmd} guard` }],
+      afterShellExecution: [{ command: `${cmd} guard` }],
+      preCompact: [{ command: `${cmd} guard` }, { command: `${cmd} token-hook` }],
+      stop: [{ command: `${cmd} guard` }, { command: `${cmd} token-hook` }],
+    },
+  };
+}
+
+function appendToGitignore(projectRoot: string, lines: string[]): void {
+  const gitignorePath = path.join(projectRoot, ".gitignore");
+  let content = "";
+  if (fs.existsSync(gitignorePath)) content = fs.readFileSync(gitignorePath, "utf-8");
+  const toAdd = lines.filter((l) => !content.includes(l));
+  if (toAdd.length === 0) return;
+  const section = "\n# context-kit — runtime data\n" + toAdd.join("\n") + "\n";
+  fs.appendFileSync(gitignorePath, section);
+}
+
+export function runInit(): void {
+  const rootArg = getArg("--root");
+  const isGlobal = hasFlag("--global");
+  const projectRoot = resolveProjectRoot({ explicit: rootArg }) || process.cwd();
+
+  console.log(`Initializing context-kit in ${projectRoot}`);
+
+  ensureDataDir(projectRoot);
+
+  const configDest = guardConfigPath(projectRoot);
+  if (!fs.existsSync(configDest)) {
+    fs.writeFileSync(configDest, JSON.stringify(DEFAULT_GUARD_CONFIG, null, 2) + "\n");
+    console.log(`  Created ${path.relative(projectRoot, configDest)}`);
+  } else {
+    console.log(`  ${path.relative(projectRoot, configDest)} already exists (kept)`);
+  }
+
+  if (isGlobal) {
+    const home = process.env.HOME || process.env.USERPROFILE || "";
+    const cursorDir = path.join(home, ".cursor");
+    mergeJsonFile(path.join(cursorDir, "mcp.json"), mcpJsonPatch());
+    console.log("  Merged ~/.cursor/mcp.json");
+    mergeJsonFile(path.join(cursorDir, "hooks.json"), hooksJsonPatch());
+    console.log("  Merged ~/.cursor/hooks.json");
+  } else {
+    const cursorDir = path.join(projectRoot, ".cursor");
+    mergeJsonFile(path.join(cursorDir, "mcp.json"), mcpJsonPatch());
+    console.log(`  Merged .cursor/mcp.json`);
+    mergeJsonFile(path.join(cursorDir, "hooks.json"), hooksJsonPatch());
+    console.log(`  Merged .cursor/hooks.json`);
+  }
+
+  appendToGitignore(projectRoot, [
+    ".context-kit/token-usage.jsonl",
+    ".context-kit/guard-state/",
+    ".context-kit/debug.log",
+  ]);
+  console.log("  Updated .gitignore");
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { runGenerateMap } = require("./generate-map");
+    runGenerateMap(projectRoot);
+  } catch (e: any) {
+    if (e.message?.includes("tsconfig")) {
+      console.log("  No tsconfig.json found — skipping map generation (run manually later).");
+    } else {
+      console.log(`  Map generation failed: ${e.message}`);
+    }
+  }
+
+  console.log("\nDone. Restart Cursor to load the MCP server and hooks.");
+}
+
+function main() {
+  const command = process.argv[2];
+  switch (command) {
+    case "init":
+      runInit();
+      break;
+    case "generate-map": {
+      const rootArg = getArg("--root");
+      const root = resolveProjectRoot({ explicit: rootArg }) || process.cwd();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { runGenerateMap } = require("./generate-map");
+      runGenerateMap(root);
+      break;
+    }
+    case "token-report": {
+      const rootArg = getArg("--root");
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { runTokenReport } = require("./token-report");
+      runTokenReport(rootArg);
+      break;
+    }
+    case "mcp":
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require("./mcp-server");
+      break;
+    case "guard":
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require("./guard");
+      break;
+    case "token-hook":
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require("./token-hook");
+      break;
+    default:
+      console.log(`context-kit — Cursor context builder & session guard
+
+Usage:
+  context-kit init [--root <path>] [--global]    Set up a project
+  context-kit generate-map [--root <path>]       Generate/update repo map
+  context-kit token-report [--root <path>]       Print token usage report
+  context-kit mcp                                Start MCP server (stdio)
+  context-kit guard                              Guard hook entry (stdin)
+  context-kit token-hook                         Token hook entry (stdin)
+`);
+      if (command && command !== "help" && command !== "--help") process.exit(1);
+      break;
+  }
+}
+
+main();

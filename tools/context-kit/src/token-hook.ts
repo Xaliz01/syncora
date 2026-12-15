@@ -2,57 +2,14 @@
 /**
  * Cursor hook script — logs per-event data to a JSONL file.
  *
- * Registered on multiple hook events in .cursor/hooks.json.
  * Reads JSON payload from stdin (Cursor hooks protocol).
- *
- * Supported events and what they capture:
- *   - preCompact:  context_tokens, context_window_size, context_usage_percent
- *   - stop:        status, loop_count (session-end marker)
- *   - postToolUse: tool_name, duration (tool-level telemetry)
- *
- * All events also carry common fields:
- *   conversation_id, model, model_id, generation_id
- *
- * Appends one JSON line per event to tools/context-kit/output/token-usage.jsonl.
+ * Resolves project root from workspace_roots/cwd in the payload.
+ * Writes to <projectRoot>/.context-kit/token-usage.jsonl.
  */
 
 import * as fs from "fs";
 import * as path from "path";
-
-const OUT_DIR = path.join(__dirname, "..", "output");
-const JSONL_PATH = path.join(OUT_DIR, "token-usage.jsonl");
-
-export interface HookCommonFields {
-  conversation_id?: string;
-  generation_id?: string;
-  model?: string;
-  model_id?: string;
-  hook_event_name?: string;
-  cursor_version?: string;
-}
-
-export interface PreCompactInput extends HookCommonFields {
-  trigger?: "auto" | "manual";
-  context_usage_percent?: number;
-  context_tokens?: number;
-  context_window_size?: number;
-  message_count?: number;
-  messages_to_compact?: number;
-  is_first_compaction?: boolean;
-}
-
-export interface StopInput extends HookCommonFields {
-  status?: "completed" | "aborted" | "error";
-  loop_count?: number;
-}
-
-export interface PostToolUseInput extends HookCommonFields {
-  tool_name?: string;
-  tool_input?: Record<string, unknown>;
-  tool_output?: string;
-  tool_use_id?: string;
-  duration?: number;
-}
+import { resolveProjectRoot, tokenUsagePath, ensureDataDir } from "./project";
 
 export interface TokenRecord {
   timestamp: string;
@@ -100,9 +57,8 @@ export function buildRecord(input: Record<string, unknown>): TokenRecord {
   };
 }
 
-export function appendRecord(record: TokenRecord, filePath: string = JSONL_PATH): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
+export function appendRecord(record: TokenRecord, filePath: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.appendFileSync(filePath, JSON.stringify(record) + "\n");
 }
 
@@ -112,11 +68,20 @@ async function main() {
   try {
     input = JSON.parse(raw);
   } catch {
-    input = { hook_event_name: "parse_error", _raw: raw.slice(0, 200) };
+    input = { hook_event_name: "parse_error" };
   }
 
+  const projectRoot = resolveProjectRoot({
+    workspaceRoots: input.workspace_roots as string[] | undefined,
+    cwd: (input.cwd as string) || undefined,
+  });
+
   const record = buildRecord(input);
-  appendRecord(record);
+
+  if (projectRoot) {
+    ensureDataDir(projectRoot);
+    appendRecord(record, tokenUsagePath(projectRoot));
+  }
 
   process.stdout.write("{}\n");
 }

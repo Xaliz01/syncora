@@ -26,7 +26,7 @@ Key conventions: org-scoped multi-tenant (`organizationId`), soft-delete (`delet
 
 ## Before broad file searches
 
-Use the **context-kit MCP tools** (`planwise-context-kit` in `.cursor/mcp.json`):
+Use the **context-kit MCP tools** (`context-kit` in `.cursor/mcp.json`). **Always pass `projectRoot`** as the absolute path of the workspace you are working in:
 - `list_modules` / `get_module` — module structure
 - `list_routes` / `get_route` — HTTP endpoints with permissions
 - `get_schema` — Mongoose entity fields
@@ -34,7 +34,7 @@ Use the **context-kit MCP tools** (`planwise-context-kit` in `.cursor/mcp.json`)
 - `get_provider` — services, ports, mappers
 - `build_context_bundle` — minimal file set + token estimate for a task
 
-Regenerate the map after structural changes: `npm run generate-map -w @planwise/context-kit`.
+Regenerate the map after structural changes: `npx @planwise/context-kit generate-map`.
 
 ## Decisions
 

@@ -29,13 +29,13 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
-
-const KIT_ROOT = path.join(__dirname, "..");
-const OUT_DIR = path.join(KIT_ROOT, "output");
-const STATE_DIR = path.join(OUT_DIR, "guard-state");
-const JSONL_PATH = path.join(OUT_DIR, "token-usage.jsonl");
-const CONFIG_PATH = path.join(KIT_ROOT, "guard-config.json");
-const DEBUG_LOG_PATH = path.join(STATE_DIR, "debug.log");
+import {
+  resolveProjectRoot,
+  guardConfigPath,
+  tokenUsagePath,
+  guardStateDir,
+  debugLogPath,
+} from "./project";
 
 export interface RepeatedToolCallsConfig {
   enabled: boolean;
@@ -143,15 +143,18 @@ function isDebugEnabled(config: GuardConfig): boolean {
   return !!(config.debug || process.env.CONTEXT_KIT_GUARD_DEBUG === "1");
 }
 
-function debugLog(config: GuardConfig, ...args: unknown[]): void {
+function debugLog(config: GuardConfig, projectRoot: string | null, ...args: unknown[]): void {
   if (!isDebugEnabled(config)) return;
-  fs.mkdirSync(STATE_DIR, { recursive: true });
+  const logPath = projectRoot
+    ? debugLogPath(projectRoot)
+    : path.join(process.cwd(), ".context-kit", "debug.log");
+  fs.mkdirSync(path.dirname(logPath), { recursive: true });
   const ts = new Date().toISOString();
   const line = `[${ts}] ${args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")}\n`;
-  fs.appendFileSync(DEBUG_LOG_PATH, line);
+  fs.appendFileSync(logPath, line);
 }
 
-export function loadConfig(configPath: string = CONFIG_PATH): GuardConfig {
+export function loadConfig(configPath?: string | null): GuardConfig {
   const defaults: GuardConfig = {
     enabled: true,
     repeatedToolCalls: { ...DEFAULT_REPEATED_TOOL_CALLS },
@@ -160,7 +163,7 @@ export function loadConfig(configPath: string = CONFIG_PATH): GuardConfig {
     largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
     sessionBudget: { enabled: true, warnAtToolCalls: 80, blockAtToolCalls: 150 },
   };
-  if (!fs.existsSync(configPath)) return defaults;
+  if (!configPath || !fs.existsSync(configPath)) return defaults;
 
   const loaded = JSON.parse(fs.readFileSync(configPath, "utf-8"));
   return {
@@ -175,8 +178,11 @@ export function loadConfig(configPath: string = CONFIG_PATH): GuardConfig {
   };
 }
 
-export function loadState(conversationId: string): SessionState {
-  const statePath = path.join(STATE_DIR, `${sanitizeId(conversationId)}.json`);
+export function loadState(conversationId: string, projectRoot?: string): SessionState {
+  const stateDir = projectRoot
+    ? guardStateDir(projectRoot)
+    : path.join(process.cwd(), ".context-kit", "guard-state");
+  const statePath = path.join(stateDir, `${sanitizeId(conversationId)}.json`);
   if (fs.existsSync(statePath)) {
     try {
       const loaded = JSON.parse(fs.readFileSync(statePath, "utf-8"));
@@ -218,9 +224,12 @@ function freshState(conversationId: string): SessionState {
   };
 }
 
-export function saveState(state: SessionState): void {
-  fs.mkdirSync(STATE_DIR, { recursive: true });
-  const statePath = path.join(STATE_DIR, `${sanitizeId(state.conversationId)}.json`);
+export function saveState(state: SessionState, projectRoot?: string): void {
+  const stateDir = projectRoot
+    ? guardStateDir(projectRoot)
+    : path.join(process.cwd(), ".context-kit", "guard-state");
+  fs.mkdirSync(stateDir, { recursive: true });
+  const statePath = path.join(stateDir, `${sanitizeId(state.conversationId)}.json`);
   fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
 }
 
@@ -616,8 +625,16 @@ export function checkContextGrowth(
   return { level: "ok", detector: "context_growth", message: "" };
 }
 
-function logGuardEvent(conversationId: string, model: string, result: GuardResult): void {
-  fs.mkdirSync(OUT_DIR, { recursive: true });
+function logGuardEvent(
+  conversationId: string,
+  model: string,
+  result: GuardResult,
+  projectRoot?: string,
+): void {
+  const jsonlPath = projectRoot
+    ? tokenUsagePath(projectRoot)
+    : path.join(process.cwd(), ".context-kit", "token-usage.jsonl");
+  fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
   const record = {
     timestamp: new Date().toISOString(),
     event: "guard",
@@ -628,7 +645,7 @@ function logGuardEvent(conversationId: string, model: string, result: GuardResul
     guardDetector: result.detector,
     guardMessage: result.message.slice(0, 200),
   };
-  fs.appendFileSync(JSONL_PATH, JSON.stringify(record) + "\n");
+  fs.appendFileSync(jsonlPath, JSON.stringify(record) + "\n");
 }
 
 function readStdin(): Promise<string> {
@@ -647,6 +664,7 @@ export function handlePreToolUse(
   config: GuardConfig,
   state: SessionState,
   input: Record<string, unknown>,
+  projectRoot?: string,
 ): Record<string, unknown> {
   const results: GuardResult[] = [];
   results.push(checkRepeatedToolCalls(config, state, input));
@@ -658,19 +676,12 @@ export function handlePreToolUse(
   );
 
   if (worst.level === "block") {
-    logGuardEvent(state.conversationId, (input.model as string) || "", worst);
-    return {
-      permission: "deny",
-      user_message: worst.message,
-      agent_message: worst.message,
-    };
+    logGuardEvent(state.conversationId, (input.model as string) || "", worst, projectRoot);
+    return { permission: "deny", user_message: worst.message, agent_message: worst.message };
   }
   if (worst.level === "warn") {
-    logGuardEvent(state.conversationId, (input.model as string) || "", worst);
-    return {
-      permission: "allow",
-      agent_message: worst.message,
-    };
+    logGuardEvent(state.conversationId, (input.model as string) || "", worst, projectRoot);
+    return { permission: "allow", agent_message: worst.message };
   }
   return {};
 }
@@ -679,14 +690,13 @@ export function handlePostToolUse(
   config: GuardConfig,
   state: SessionState,
   input: Record<string, unknown>,
+  projectRoot?: string,
 ): Record<string, unknown> {
   if ((input.tool_name as string) === "Shell") state.consecutiveShellFailures = 0;
-
   recordCallOutcome(config, state, input);
-
   const result = checkLargeOutput(config, state, input);
   if (result.level !== "ok") {
-    logGuardEvent(state.conversationId, (input.model as string) || "", result);
+    logGuardEvent(state.conversationId, (input.model as string) || "", result, projectRoot);
     return { additional_context: result.message };
   }
   return {};
@@ -696,12 +706,12 @@ export function handlePostToolUseFailure(
   config: GuardConfig,
   state: SessionState,
   input: Record<string, unknown>,
+  projectRoot?: string,
 ): Record<string, unknown> {
   recordCallOutcome(config, state, input);
-
   const result = checkShellFailure(config, state, input);
   if (result.level !== "ok") {
-    logGuardEvent(state.conversationId, (input.model as string) || "", result);
+    logGuardEvent(state.conversationId, (input.model as string) || "", result, projectRoot);
     return { additional_context: result.message };
   }
   return {};
@@ -720,10 +730,11 @@ export function handlePreCompact(
   config: GuardConfig,
   state: SessionState,
   input: Record<string, unknown>,
+  projectRoot?: string,
 ): Record<string, unknown> {
   const result = checkContextGrowth(config, state, input);
   if (result.level !== "ok") {
-    logGuardEvent(state.conversationId, (input.model as string) || "", result);
+    logGuardEvent(state.conversationId, (input.model as string) || "", result, projectRoot);
     return { user_message: result.message };
   }
   return {};
@@ -733,16 +744,26 @@ export function handleStop(
   _config: GuardConfig,
   state: SessionState,
   input: Record<string, unknown>,
+  projectRoot?: string,
 ): Record<string, unknown> {
   const status = (input.status as string) || "unknown";
-
-  logGuardEvent(state.conversationId, (input.model as string) || "", {
-    level: "ok",
-    detector: "session_end",
-    message: `Session ended: ${status}, ${state.toolCallCount} tool calls, ${state.compactionCount} compactions, ${state.warnings.length} warnings, ${state.blocks.length} blocks`,
-  });
-
+  logGuardEvent(
+    state.conversationId,
+    (input.model as string) || "",
+    {
+      level: "ok",
+      detector: "session_end",
+      message: `Session ended: ${status}, ${state.toolCallCount} tool calls, ${state.compactionCount} compactions, ${state.warnings.length} warnings, ${state.blocks.length} blocks`,
+    },
+    projectRoot,
+  );
   return {};
+}
+
+export function resolveProjectFromHookPayload(input: Record<string, unknown>): string | null {
+  const workspaceRoots = input.workspace_roots as string[] | undefined;
+  const cwd = (input.cwd as string) || undefined;
+  return resolveProjectRoot({ workspaceRoots, cwd });
 }
 
 async function main() {
@@ -755,14 +776,17 @@ async function main() {
     return;
   }
 
-  const config = loadConfig();
+  const projectRoot = resolveProjectFromHookPayload(input) || undefined;
+  const configPath = projectRoot ? guardConfigPath(projectRoot) : undefined;
+  const config = loadConfig(configPath);
   if (!config.enabled) {
     process.stdout.write("{}\n");
     return;
   }
 
-  debugLog(config, "hook_event", {
+  debugLog(config, projectRoot || null, "hook_event", {
     event: input.hook_event_name,
+    projectRoot,
     keys: Object.keys(input).sort(),
     tool_name: input.tool_name,
     tool_use_id: (input.tool_use_id as string) || "",
@@ -774,35 +798,35 @@ async function main() {
 
   const conversationId = (input.conversation_id as string) || "unknown";
   const event = (input.hook_event_name as string) || "";
-  const state = loadState(conversationId);
+  const state = loadState(conversationId, projectRoot);
 
   let response: Record<string, unknown> = {};
 
   switch (event) {
     case "preToolUse":
-      response = handlePreToolUse(config, state, input);
+      response = handlePreToolUse(config, state, input, projectRoot);
       break;
     case "postToolUse":
-      response = handlePostToolUse(config, state, input);
+      response = handlePostToolUse(config, state, input, projectRoot);
       break;
     case "postToolUseFailure":
-      response = handlePostToolUseFailure(config, state, input);
+      response = handlePostToolUseFailure(config, state, input, projectRoot);
       break;
     case "afterShellExecution":
       response = handleAfterShellExecution(config, state, input);
       break;
     case "preCompact":
-      response = handlePreCompact(config, state, input);
+      response = handlePreCompact(config, state, input, projectRoot);
       break;
     case "stop":
-      response = handleStop(config, state, input);
+      response = handleStop(config, state, input, projectRoot);
       break;
     default:
-      debugLog(config, "unhandled_event", event);
+      debugLog(config, projectRoot || null, "unhandled_event", event);
       break;
   }
 
-  saveState(state);
+  saveState(state, projectRoot);
   process.stdout.write(JSON.stringify(response) + "\n");
 }
 

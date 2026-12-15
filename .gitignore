@@ -40,6 +40,7 @@ playwright-report/
 # Documents upload
 uploads/
 
-# Context kit — runtime data (token logs, guard state)
-tools/context-kit/output/token-usage.jsonl
-tools/context-kit/output/guard-state/
+# context-kit — runtime data
+.context-kit/token-usage.jsonl
+.context-kit/guard-state/
+.context-kit/debug.log

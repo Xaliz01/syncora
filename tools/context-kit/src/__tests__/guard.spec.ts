@@ -21,6 +21,7 @@ import {
   countStaleRepeats,
   unwrapShellToolOutput,
   extractOutput,
+  resolveProjectFromHookPayload,
 } from "../guard";
 import * as fs from "fs";
 import * as path from "path";
@@ -773,5 +774,47 @@ describe("end-to-end: false positive prevention", () => {
         tool_input: { command: "npm run lint" },
       }).level,
     ).toBe("ok");
+  });
+});
+
+describe("resolveProjectFromHookPayload", () => {
+  it("resolves from workspace_roots", () => {
+    const root = resolveProjectFromHookPayload({
+      workspace_roots: ["/agent/repos/syncora"],
+      hook_event_name: "preToolUse",
+    });
+    expect(root).toBe("/agent/repos/syncora");
+  });
+
+  it("resolves from cwd when workspace_roots is absent", () => {
+    const root = resolveProjectFromHookPayload({
+      cwd: "/agent/repos/syncora/services/api",
+      hook_event_name: "preToolUse",
+    });
+    expect(root).toBeTruthy();
+  });
+
+  it("returns null or string for empty payload", () => {
+    const root = resolveProjectFromHookPayload({});
+    expect(root === null || typeof root === "string").toBe(true);
+  });
+
+  it("picks first valid workspace_root when multiple provided", () => {
+    const root = resolveProjectFromHookPayload({
+      workspace_roots: ["/nonexistent/path", "/agent/repos/syncora"],
+    });
+    expect(root).toBe("/agent/repos/syncora");
+  });
+});
+
+describe("project resolution: multi-project concurrency", () => {
+  it("loadState isolates state per conversation", () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { loadState: ls } = require("../guard");
+    const s1 = ls("conv-project-a");
+    const s2 = ls("conv-project-b");
+    s1.toolCallCount = 42;
+    s2.toolCallCount = 7;
+    expect(s1.toolCallCount).not.toBe(s2.toolCallCount);
   });
 });

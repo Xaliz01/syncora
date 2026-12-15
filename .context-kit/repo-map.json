@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T20:49:55.035Z",
+  "generatedAt": "2026-12-15T18:40:30.475Z",
   "root": "/agent/repos/syncora",
   "modules": [
     {
@@ -678,9 +678,33 @@
         "ImpersonationAuditService",
         "EmailTemplatesService"
       ]
+    },
+    {
+      "name": "ProbeModule",
+      "file": "services/api/src/presentation/http/__tests__/http-body-limit.spec.ts",
+      "imports": [],
+      "controllers": [
+        "ProbeController"
+      ],
+      "providers": []
     }
   ],
   "controllers": [
+    {
+      "name": "HealthController",
+      "basePath": "/",
+      "file": "packages/shared/src/nest-health.ts",
+      "guards": [],
+      "routes": [
+        {
+          "method": "GET",
+          "path": "health",
+          "handler": "getHealth",
+          "guards": [],
+          "permissions": []
+        }
+      ]
+    },
     {
       "name": "AccountController",
       "basePath": "/account",
@@ -3439,6 +3463,11 @@
     }
   ],
   "providers": [
+    {
+      "name": "HttpAccessLogInterceptor",
+      "file": "packages/shared/src/http-access-log.interceptor.ts",
+      "kind": "interceptor"
+    },
     {
       "name": "AccountService",
       "file": "services/api/src/domain/account.service.ts",
@@ -8084,6 +8113,863 @@
     }
   ],
   "sharedTypes": [
+    {
+      "name": "PlanwiseProcess",
+      "kind": "type",
+      "file": "services/api/src/process-role.ts",
+      "members": []
+    },
+    {
+      "name": "RouteInfo",
+      "kind": "interface",
+      "file": "tools/context-kit/src/generate-map.ts",
+      "members": [
+        "method",
+        "path",
+        "handler",
+        "guards",
+        "permissions"
+      ]
+    },
+    {
+      "name": "ControllerInfo",
+      "kind": "interface",
+      "file": "tools/context-kit/src/generate-map.ts",
+      "members": [
+        "name",
+        "basePath",
+        "file",
+        "guards",
+        "routes"
+      ]
+    },
+    {
+      "name": "ProviderInfo",
+      "kind": "interface",
+      "file": "tools/context-kit/src/generate-map.ts",
+      "members": [
+        "name",
+        "file",
+        "kind"
+      ]
+    },
+    {
+      "name": "FieldInfo",
+      "kind": "interface",
+      "file": "tools/context-kit/src/generate-map.ts",
+      "members": [
+        "name",
+        "type",
+        "required"
+      ]
+    },
+    {
+      "name": "SchemaInfo",
+      "kind": "interface",
+      "file": "tools/context-kit/src/generate-map.ts",
+      "members": [
+        "name",
+        "collection",
+        "file",
+        "fields"
+      ]
+    },
+    {
+      "name": "SharedTypeInfo",
+      "kind": "interface",
+      "file": "tools/context-kit/src/generate-map.ts",
+      "members": [
+        "name",
+        "kind",
+        "file",
+        "members"
+      ]
+    },
+    {
+      "name": "ModuleInfo",
+      "kind": "interface",
+      "file": "tools/context-kit/src/generate-map.ts",
+      "members": [
+        "name",
+        "file",
+        "imports",
+        "controllers",
+        "providers"
+      ]
+    },
+    {
+      "name": "RepoMap",
+      "kind": "interface",
+      "file": "tools/context-kit/src/generate-map.ts",
+      "members": [
+        "generatedAt",
+        "root",
+        "modules",
+        "controllers",
+        "providers",
+        "schemas",
+        "sharedTypes"
+      ]
+    },
+    {
+      "name": "RepeatedToolCallsConfig",
+      "kind": "interface",
+      "file": "tools/context-kit/src/guard.ts",
+      "members": [
+        "enabled",
+        "windowSize",
+        "warnAfter",
+        "blockAfter",
+        "ignoreTools",
+        "ignoreToolPatterns"
+      ]
+    },
+    {
+      "name": "GuardConfig",
+      "kind": "interface",
+      "file": "tools/context-kit/src/guard.ts",
+      "members": [
+        "enabled",
+        "debug",
+        "repeatedToolCalls",
+        "repeatedShellFailures",
+        "contextGrowth",
+        "largeToolOutput",
+        "sessionBudget"
+      ]
+    },
+    {
+      "name": "RecentCall",
+      "kind": "interface",
+      "file": "tools/context-kit/src/guard.ts",
+      "members": [
+        "fingerprint",
+        "resultHash"
+      ]
+    },
+    {
+      "name": "SessionState",
+      "kind": "interface",
+      "file": "tools/context-kit/src/guard.ts",
+      "members": [
+        "conversationId",
+        "startedAt",
+        "toolCallCount",
+        "recentCalls",
+        "pendingToolUseIds",
+        "shellFailureCount",
+        "consecutiveShellFailures",
+        "compactionCount",
+        "maxContextPercent",
+        "maxContextTokens",
+        "warnings",
+        "blocks"
+      ]
+    },
+    {
+      "name": "GuardResult",
+      "kind": "interface",
+      "file": "tools/context-kit/src/guard.ts",
+      "members": [
+        "level",
+        "detector",
+        "message"
+      ]
+    },
+    {
+      "name": "TokenRecord",
+      "kind": "interface",
+      "file": "tools/context-kit/src/token-hook.ts",
+      "members": [
+        "timestamp",
+        "event",
+        "conversationId",
+        "model",
+        "contextTokens",
+        "contextWindowSize",
+        "contextUsagePercent",
+        "status",
+        "toolName",
+        "toolDuration",
+        "messageCount",
+        "loopCount"
+      ]
+    },
+    {
+      "name": "ManagedOrganizationUser",
+      "kind": "interface",
+      "file": "apps/frontend/lib/admin.api.ts",
+      "members": [
+        "permissions",
+        "permissionAssignment"
+      ]
+    },
+    {
+      "name": "InviteOrganizationUserPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/admin.api.ts",
+      "members": [
+        "email",
+        "name",
+        "role",
+        "profileId",
+        "extraPermissions",
+        "revokedPermissions"
+      ]
+    },
+    {
+      "name": "UpdateOrganizationUserPermissionsPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/admin.api.ts",
+      "members": [
+        "profileId",
+        "extraPermissions",
+        "revokedPermissions"
+      ]
+    },
+    {
+      "name": "CreatePermissionProfilePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/admin.api.ts",
+      "members": [
+        "name",
+        "description",
+        "permissions"
+      ]
+    },
+    {
+      "name": "ApiRequestOptions",
+      "kind": "interface",
+      "file": "apps/frontend/lib/api-client.ts",
+      "members": [
+        "body",
+        "bearer",
+        "preferOnboardingToken",
+        "platformBearer",
+        "noTokenMessage",
+        "fallbackError",
+        "timeoutMs"
+      ]
+    },
+    {
+      "name": "ApiMethod",
+      "kind": "type",
+      "file": "apps/frontend/lib/api-client.ts",
+      "members": []
+    },
+    {
+      "name": "ApiErrorVariant",
+      "kind": "type",
+      "file": "apps/frontend/lib/api-errors.ts",
+      "members": []
+    },
+    {
+      "name": "BanFeatureProperties",
+      "kind": "interface",
+      "file": "apps/frontend/lib/ban-address.ts",
+      "members": [
+        "label",
+        "name",
+        "housenumber",
+        "street",
+        "postcode",
+        "city",
+        "score",
+        "type"
+      ]
+    },
+    {
+      "name": "BanFeature",
+      "kind": "interface",
+      "file": "apps/frontend/lib/ban-address.ts",
+      "members": [
+        "properties",
+        "geometry"
+      ]
+    },
+    {
+      "name": "BanSearchResponse",
+      "kind": "interface",
+      "file": "apps/frontend/lib/ban-address.ts",
+      "members": [
+        "features"
+      ]
+    },
+    {
+      "name": "CreateTemplatePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/cases.api.ts",
+      "members": [
+        "name",
+        "description",
+        "steps"
+      ]
+    },
+    {
+      "name": "CreateCasePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/cases.api.ts",
+      "members": [
+        "templateId",
+        "reference",
+        "description",
+        "priority",
+        "assigneeIds",
+        "dueDate",
+        "tags",
+        "customerId",
+        "orderGiverId",
+        "interventionSiteId"
+      ]
+    },
+    {
+      "name": "UpdateCasePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/cases.api.ts",
+      "members": [
+        "reference",
+        "description",
+        "status",
+        "billingStatus",
+        "priority",
+        "assigneeIds",
+        "dueDate",
+        "tags",
+        "customerId",
+        "orderGiverId",
+        "interventionSiteId"
+      ]
+    },
+    {
+      "name": "UpdateInterventionPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/cases.api.ts",
+      "members": [
+        "title",
+        "description",
+        "status",
+        "billingStatus",
+        "assigneeId",
+        "assigneeName",
+        "assignedTeamId",
+        "assignedTeamName",
+        "scheduledStart",
+        "scheduledEnd",
+        "notes"
+      ]
+    },
+    {
+      "name": "CreateInterventionTypePayload",
+      "kind": "type",
+      "file": "apps/frontend/lib/cases.api.ts",
+      "members": []
+    },
+    {
+      "name": "UpdateInterventionTypePayload",
+      "kind": "type",
+      "file": "apps/frontend/lib/cases.api.ts",
+      "members": []
+    },
+    {
+      "name": "CreateInterventionPayload",
+      "kind": "type",
+      "file": "apps/frontend/lib/cases.api.ts",
+      "members": []
+    },
+    {
+      "name": "CrispUserIdentity",
+      "kind": "type",
+      "file": "apps/frontend/lib/crisp-client.ts",
+      "members": [
+        "tokenId",
+        "email",
+        "nickname",
+        "signature",
+        "sessionData"
+      ]
+    },
+    {
+      "name": "CreateCustomerPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/customers.api.ts",
+      "members": [
+        "kind",
+        "firstName",
+        "lastName",
+        "companyName",
+        "legalIdentifier",
+        "email",
+        "phone",
+        "mobile",
+        "address",
+        "notes"
+      ]
+    },
+    {
+      "name": "UpdateCustomerPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/customers.api.ts",
+      "members": [
+        "kind",
+        "firstName",
+        "lastName",
+        "companyName",
+        "legalIdentifier",
+        "email",
+        "phone",
+        "mobile",
+        "address",
+        "notes"
+      ]
+    },
+    {
+      "name": "CreateCustomerSitePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/customers.api.ts",
+      "members": [
+        "label",
+        "address",
+        "isDefault",
+        "notes"
+      ]
+    },
+    {
+      "name": "UpdateCustomerSitePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/customers.api.ts",
+      "members": [
+        "label",
+        "address",
+        "isDefault",
+        "notes"
+      ]
+    },
+    {
+      "name": "CreateCustomerContactPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/customers.api.ts",
+      "members": [
+        "name",
+        "role",
+        "phone",
+        "mobile",
+        "email",
+        "notes"
+      ]
+    },
+    {
+      "name": "UpdateCustomerContactPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/customers.api.ts",
+      "members": [
+        "name",
+        "role",
+        "phone",
+        "mobile",
+        "email",
+        "notes"
+      ]
+    },
+    {
+      "name": "CreateVehiclePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/fleet.api.ts",
+      "members": [
+        "type",
+        "registrationNumber",
+        "brand",
+        "model",
+        "year",
+        "color",
+        "vin",
+        "mileage",
+        "status"
+      ]
+    },
+    {
+      "name": "CreateTechnicianPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/fleet.api.ts",
+      "members": [
+        "firstName",
+        "lastName",
+        "email",
+        "phone",
+        "speciality",
+        "status",
+        "calendarColor",
+        "createUserAccount"
+      ]
+    },
+    {
+      "name": "CreateTeamPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/fleet.api.ts",
+      "members": [
+        "name",
+        "agenceId",
+        "technicianIds",
+        "status",
+        "calendarColor"
+      ]
+    },
+    {
+      "name": "CreateAgencePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/fleet.api.ts",
+      "members": [
+        "name",
+        "address",
+        "city",
+        "postalCode",
+        "phone"
+      ]
+    },
+    {
+      "name": "HostRoutingResult",
+      "kind": "type",
+      "file": "apps/frontend/lib/host-routing.ts",
+      "members": []
+    },
+    {
+      "name": "CreateMaintenanceContractPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/maintenance-contracts.api.ts",
+      "members": [
+        "customerId",
+        "siteId",
+        "templateId",
+        "title",
+        "description",
+        "status",
+        "startDate",
+        "endDate",
+        "recurrenceMonths",
+        "nextDueDate",
+        "schedulingMode",
+        "remindBeforeDays",
+        "defaultAssigneeId",
+        "defaultTeamId",
+        "notes"
+      ]
+    },
+    {
+      "name": "UpdateMaintenanceContractPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/maintenance-contracts.api.ts",
+      "members": [
+        "customerId",
+        "siteId",
+        "templateId",
+        "title",
+        "description",
+        "status",
+        "startDate",
+        "endDate",
+        "recurrenceMonths",
+        "nextDueDate",
+        "schedulingMode",
+        "remindBeforeDays",
+        "defaultAssigneeId",
+        "defaultTeamId",
+        "notes"
+      ]
+    },
+    {
+      "name": "MarketingContentPath",
+      "kind": "type",
+      "file": "apps/frontend/lib/marketing-routes.ts",
+      "members": []
+    },
+    {
+      "name": "CreateOrderGiverPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/order-givers.api.ts",
+      "members": [
+        "kind",
+        "firstName",
+        "lastName",
+        "companyName",
+        "legalIdentifier",
+        "email",
+        "phone",
+        "mobile",
+        "address",
+        "notes"
+      ]
+    },
+    {
+      "name": "UpdateOrderGiverPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/order-givers.api.ts",
+      "members": [
+        "kind",
+        "firstName",
+        "lastName",
+        "companyName",
+        "legalIdentifier",
+        "email",
+        "phone",
+        "mobile",
+        "address",
+        "notes"
+      ]
+    },
+    {
+      "name": "OrganizationAddressForm",
+      "kind": "interface",
+      "file": "apps/frontend/lib/organization-address.ts",
+      "members": [
+        "addressLine1",
+        "addressLine2",
+        "postalCode",
+        "city",
+        "country"
+      ]
+    },
+    {
+      "name": "PermissionMetadata",
+      "kind": "interface",
+      "file": "apps/frontend/lib/permissions-catalog.ts",
+      "members": [
+        "code",
+        "label",
+        "description"
+      ]
+    },
+    {
+      "name": "CreateQuotePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/quotes.api.ts",
+      "members": [
+        "caseId",
+        "subject",
+        "notes",
+        "validUntil",
+        "lines"
+      ]
+    },
+    {
+      "name": "UpdateQuotePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/quotes.api.ts",
+      "members": [
+        "subject",
+        "notes",
+        "status",
+        "validUntil",
+        "lines"
+      ]
+    },
+    {
+      "name": "SearchResultItem",
+      "kind": "interface",
+      "file": "apps/frontend/lib/search.api.ts",
+      "members": [
+        "id",
+        "type",
+        "title",
+        "subtitle",
+        "url"
+      ]
+    },
+    {
+      "name": "GlobalSearchResponse",
+      "kind": "interface",
+      "file": "apps/frontend/lib/search.api.ts",
+      "members": [
+        "query",
+        "results",
+        "counts"
+      ]
+    },
+    {
+      "name": "CreateArticlePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/stock.api.ts",
+      "members": [
+        "name",
+        "reference",
+        "description",
+        "unit",
+        "defaultPrice",
+        "initialStock",
+        "locationId",
+        "reorderPoint",
+        "targetStock",
+        "isActive"
+      ]
+    },
+    {
+      "name": "UpdateArticlePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/stock.api.ts",
+      "members": [
+        "name",
+        "reference",
+        "description",
+        "unit",
+        "defaultPrice",
+        "reorderPoint",
+        "targetStock",
+        "isActive"
+      ]
+    },
+    {
+      "name": "CreateArticleMovementPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/stock.api.ts",
+      "members": [
+        "articleId",
+        "movementType",
+        "quantity",
+        "note",
+        "reason",
+        "locationId",
+        "interventionId",
+        "caseId"
+      ]
+    },
+    {
+      "name": "AddInterventionArticleUsagePayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/stock.api.ts",
+      "members": [
+        "caseId",
+        "articleId",
+        "quantity",
+        "movementType",
+        "locationId",
+        "note"
+      ]
+    },
+    {
+      "name": "CreateStockLocationPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/stock.api.ts",
+      "members": [
+        "name",
+        "type",
+        "referenceId",
+        "address"
+      ]
+    },
+    {
+      "name": "UpdateStockLocationPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/stock.api.ts",
+      "members": [
+        "name",
+        "address"
+      ]
+    },
+    {
+      "name": "CreateStockTransferPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/stock.api.ts",
+      "members": [
+        "articleId",
+        "sourceLocationId",
+        "destinationLocationId",
+        "quantity",
+        "note"
+      ]
+    },
+    {
+      "name": "CreatePrestationPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/stock.api.ts",
+      "members": [
+        "name",
+        "reference",
+        "description",
+        "unit",
+        "defaultPrice",
+        "defaultTvaRate",
+        "isActive"
+      ]
+    },
+    {
+      "name": "UpdatePrestationPayload",
+      "kind": "interface",
+      "file": "apps/frontend/lib/stock.api.ts",
+      "members": [
+        "name",
+        "reference",
+        "description",
+        "unit",
+        "defaultPrice",
+        "defaultTvaRate",
+        "isActive"
+      ]
+    },
+    {
+      "name": "ExpectedSubscriptionAddons",
+      "kind": "interface",
+      "file": "apps/frontend/lib/subscription-sync.ts",
+      "members": [
+        "booleanAddons",
+        "addonQuantities"
+      ]
+    },
+    {
+      "name": "TeamCalendarCardAppearance",
+      "kind": "interface",
+      "file": "apps/frontend/lib/team-calendar-colors.ts",
+      "members": [
+        "className",
+        "style"
+      ]
+    },
+    {
+      "name": "CalendarCardAppearanceOptions",
+      "kind": "interface",
+      "file": "apps/frontend/lib/team-calendar-colors.ts",
+      "members": [
+        "assigneeId",
+        "assigneeCalendarColor"
+      ]
+    },
+    {
+      "name": "TeamRouteInsight",
+      "kind": "interface",
+      "file": "apps/frontend/lib/team-route-insights.ts",
+      "members": [
+        "teamId",
+        "teamName",
+        "agenceId",
+        "agenceLabel",
+        "roadKm",
+        "driveMinutes",
+        "fuelLitersOneWay",
+        "fuelCostEurOneWay",
+        "co2KgOneWay",
+        "score",
+        "rank",
+        "isTopPick",
+        "geocodeTeamOk",
+        "geocodeClientOk"
+      ]
+    },
+    {
+      "name": "RankTeamsResult",
+      "kind": "interface",
+      "file": "apps/frontend/lib/team-route-insights.ts",
+      "members": [
+        "insights",
+        "clientGeocodeOk",
+        "customerAddressSummary"
+      ]
+    },
+    {
+      "name": "GeoPoint",
+      "kind": "type",
+      "file": "apps/frontend/lib/team-route-insights.ts",
+      "members": [
+        "lon",
+        "lat"
+      ]
+    },
     {
       "name": "CopilotFieldReportPayload",
       "kind": "interface",
@@ -13945,6 +14831,876 @@
       "kind": "type",
       "file": "packages/shared/src/voice-field.ts",
       "members": []
+    },
+    {
+      "name": "ParsedCsv",
+      "kind": "type",
+      "file": "services/api/src/domain/data-import-csv.ts",
+      "members": [
+        "headers",
+        "rows"
+      ]
+    },
+    {
+      "name": "DemoCaseAssignee",
+      "kind": "interface",
+      "file": "services/api/src/domain/trial-test-data-seed.ts",
+      "members": [
+        "userId",
+        "name"
+      ]
+    },
+    {
+      "name": "DemoCaseSeed",
+      "kind": "interface",
+      "file": "services/api/src/domain/trial-test-data-seed.ts",
+      "members": [
+        "create",
+        "status"
+      ]
+    },
+    {
+      "name": "DemoCaseCustomerRef",
+      "kind": "type",
+      "file": "services/api/src/domain/trial-test-data-seed.ts",
+      "members": [
+        "id",
+        "displayName"
+      ]
+    },
+    {
+      "name": "AccountRegisteredEvent",
+      "kind": "interface",
+      "file": "services/api/src/infrastructure/account-registered.event.ts",
+      "members": [
+        "userId",
+        "email",
+        "name"
+      ]
+    },
+    {
+      "name": "ClientGeoHints",
+      "kind": "interface",
+      "file": "services/api/src/infrastructure/client-geo.ts",
+      "members": [
+        "country",
+        "region"
+      ]
+    },
+    {
+      "name": "NotifyEntityMetadata",
+      "kind": "interface",
+      "file": "services/api/src/infrastructure/notify-entity.decorator.ts",
+      "members": [
+        "type",
+        "action",
+        "labelField",
+        "idParam",
+        "relatedEntityType",
+        "relatedEntityIdField",
+        "relatedEntityTypeField",
+        "relatedEntityLabelField",
+        "fixedDetail"
+      ]
+    },
+    {
+      "name": "PlanwiseDomainEvent",
+      "kind": "interface",
+      "file": "services/api/src/infrastructure/notify.interceptor.ts",
+      "members": [
+        "organizationId",
+        "actorId",
+        "actorName",
+        "entityType",
+        "entityId",
+        "entityLabel",
+        "action",
+        "relatedEntityType",
+        "relatedEntityId",
+        "relatedEntityLabel",
+        "detail"
+      ]
+    },
+    {
+      "name": "OrganizationCreatedEvent",
+      "kind": "interface",
+      "file": "services/api/src/infrastructure/organization-created.event.ts",
+      "members": [
+        "organizationId",
+        "name",
+        "siret",
+        "email",
+        "createdByUserId",
+        "createdByEmail"
+      ]
+    },
+    {
+      "name": "OrganizationScopedHttpRequest",
+      "kind": "interface",
+      "file": "services/api/src/infrastructure/organization-scoped-http.client.ts",
+      "members": [
+        "baseUrl",
+        "organizationId",
+        "method",
+        "path",
+        "body",
+        "query",
+        "validateResponseScope",
+        "axiosConfig",
+        "errorLabel"
+      ]
+    },
+    {
+      "name": "ServiceName",
+      "kind": "type",
+      "file": "services/api/src/infrastructure/service-urls.config.ts",
+      "members": []
+    },
+    {
+      "name": "LegalPublisherConfig",
+      "kind": "interface",
+      "file": "apps/frontend/lib/legal/config.ts",
+      "members": [
+        "publisherName",
+        "companyName",
+        "legalForm",
+        "siret",
+        "rcs",
+        "vatNumber",
+        "shareCapital",
+        "address",
+        "directorOfPublication",
+        "contactEmail",
+        "dpoEmail",
+        "hostingProviderName",
+        "hostingProviderAddress"
+      ]
+    },
+    {
+      "name": "CookieConsent",
+      "kind": "type",
+      "file": "apps/frontend/lib/legal/cookie-consent.ts",
+      "members": [
+        "version",
+        "necessary",
+        "support",
+        "marketing",
+        "decidedAt"
+      ]
+    },
+    {
+      "name": "LegalPath",
+      "kind": "type",
+      "file": "apps/frontend/lib/legal/routes.ts",
+      "members": []
+    },
+    {
+      "name": "OAuthStatePayload",
+      "kind": "interface",
+      "file": "services/api/src/domain/integrations/oauth-state.ts",
+      "members": [
+        "organizationId",
+        "nonce",
+        "exp"
+      ]
+    },
+    {
+      "name": "SearchEntityType",
+      "kind": "type",
+      "file": "services/api/src/domain/permissions/caller-access.ts",
+      "members": []
+    },
+    {
+      "name": "PappersDirigeant",
+      "kind": "type",
+      "file": "services/api/src/domain/platform/pappers.types.ts",
+      "members": [
+        "nom",
+        "prenom",
+        "prenoms"
+      ]
+    },
+    {
+      "name": "PappersEntrepriseRow",
+      "kind": "type",
+      "file": "services/api/src/domain/platform/pappers.types.ts",
+      "members": [
+        "siren",
+        "siret",
+        "nom_entreprise",
+        "denomination",
+        "nom",
+        "code_naf",
+        "naf",
+        "libelle_code_naf",
+        "libelle_naf",
+        "date_creation",
+        "ville",
+        "code_postal",
+        "domaine",
+        "site_internet",
+        "website",
+        "siege",
+        "dirigeants"
+      ]
+    },
+    {
+      "name": "PappersRechercheResponse",
+      "kind": "type",
+      "file": "services/api/src/domain/platform/pappers.types.ts",
+      "members": [
+        "resultats",
+        "entreprises",
+        "total",
+        "page"
+      ]
+    },
+    {
+      "name": "InviteOrganizationUserBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/admin.service.port.ts",
+      "members": [
+        "email",
+        "name",
+        "role",
+        "profileId",
+        "extraPermissions",
+        "revokedPermissions"
+      ]
+    },
+    {
+      "name": "UpdateUserPermissionsBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/admin.service.port.ts",
+      "members": [
+        "profileId",
+        "extraPermissions",
+        "revokedPermissions"
+      ]
+    },
+    {
+      "name": "CreatePermissionProfileForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/admin.service.port.ts",
+      "members": [
+        "name",
+        "description",
+        "permissions"
+      ]
+    },
+    {
+      "name": "UpdatePermissionProfileForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/admin.service.port.ts",
+      "members": [
+        "name",
+        "description",
+        "permissions"
+      ]
+    },
+    {
+      "name": "AiQuotaTick",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/ai-quota.service.port.ts",
+      "members": [
+        "allowed",
+        "used",
+        "limit",
+        "remaining"
+      ]
+    },
+    {
+      "name": "AuthRequestContext",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/auth.service.port.ts",
+      "members": [
+        "userAgent",
+        "authenticatedUserId"
+      ]
+    },
+    {
+      "name": "CreateCaseForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "templateId",
+        "reference",
+        "description",
+        "priority",
+        "assigneeIds",
+        "dueDate",
+        "tags",
+        "customerId",
+        "orderGiverId",
+        "interventionSiteId"
+      ]
+    },
+    {
+      "name": "UpdateCaseForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "reference",
+        "description",
+        "status",
+        "billingStatus",
+        "priority",
+        "assigneeIds",
+        "dueDate",
+        "tags",
+        "customerId",
+        "orderGiverId",
+        "interventionSiteId"
+      ]
+    },
+    {
+      "name": "CreateTemplateForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "name",
+        "description",
+        "steps"
+      ]
+    },
+    {
+      "name": "UpdateTemplateForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "name",
+        "description",
+        "steps"
+      ]
+    },
+    {
+      "name": "CreateInterventionForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "caseId",
+        "title",
+        "description",
+        "typeId",
+        "assigneeId",
+        "assignedTeamId",
+        "scheduledStart",
+        "scheduledEnd"
+      ]
+    },
+    {
+      "name": "UpdateInterventionForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "title",
+        "description",
+        "status",
+        "billingStatus",
+        "assigneeId",
+        "assignedTeamId",
+        "scheduledStart",
+        "scheduledEnd",
+        "notes"
+      ]
+    },
+    {
+      "name": "UpdateTodoForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "stepId",
+        "todoId",
+        "status"
+      ]
+    },
+    {
+      "name": "StartInterventionForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "location"
+      ]
+    },
+    {
+      "name": "CompleteInterventionForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "notes",
+        "location"
+      ]
+    },
+    {
+      "name": "SignInterventionForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "signatoryName",
+        "signatureData"
+      ]
+    },
+    {
+      "name": "CreateQuoteForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "caseId",
+        "subject",
+        "notes",
+        "validUntil",
+        "lines"
+      ]
+    },
+    {
+      "name": "UpdateQuoteForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "subject",
+        "notes",
+        "status",
+        "validUntil",
+        "lines"
+      ]
+    },
+    {
+      "name": "SendQuoteEmailForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "to",
+        "cc",
+        "subject",
+        "body"
+      ]
+    },
+    {
+      "name": "CreateCommentForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "entityType",
+        "entityId",
+        "body"
+      ]
+    },
+    {
+      "name": "UpdateCommentForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/cases.service.port.ts",
+      "members": [
+        "body"
+      ]
+    },
+    {
+      "name": "CreateCustomerForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/customers.service.port.ts",
+      "members": [
+        "kind",
+        "firstName",
+        "lastName",
+        "companyName",
+        "legalIdentifier",
+        "email",
+        "phone",
+        "mobile",
+        "address",
+        "notes"
+      ]
+    },
+    {
+      "name": "UpdateCustomerForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/customers.service.port.ts",
+      "members": [
+        "kind",
+        "firstName",
+        "lastName",
+        "companyName",
+        "legalIdentifier",
+        "email",
+        "phone",
+        "mobile",
+        "address",
+        "notes"
+      ]
+    },
+    {
+      "name": "CreateCustomerSiteForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/customers.service.port.ts",
+      "members": [
+        "label",
+        "address",
+        "isDefault",
+        "notes"
+      ]
+    },
+    {
+      "name": "UpdateCustomerSiteForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/customers.service.port.ts",
+      "members": [
+        "label",
+        "address",
+        "isDefault",
+        "notes"
+      ]
+    },
+    {
+      "name": "CreateCustomerContactForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/customers.service.port.ts",
+      "members": [
+        "name",
+        "role",
+        "phone",
+        "mobile",
+        "email",
+        "notes"
+      ]
+    },
+    {
+      "name": "UpdateCustomerContactForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/customers.service.port.ts",
+      "members": [
+        "name",
+        "role",
+        "phone",
+        "mobile",
+        "email",
+        "notes"
+      ]
+    },
+    {
+      "name": "DocumentUploadGatewayResponse",
+      "kind": "type",
+      "file": "services/api/src/domain/ports/documents.service.port.ts",
+      "members": []
+    },
+    {
+      "name": "ExportResult",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/exports.service.port.ts",
+      "members": [
+        "buffer",
+        "contentType",
+        "filename"
+      ]
+    },
+    {
+      "name": "CreateMaintenanceContractForOrgBody",
+      "kind": "type",
+      "file": "services/api/src/domain/ports/maintenance-contracts.service.port.ts",
+      "members": []
+    },
+    {
+      "name": "UpdateMaintenanceContractForOrgBody",
+      "kind": "type",
+      "file": "services/api/src/domain/ports/maintenance-contracts.service.port.ts",
+      "members": []
+    },
+    {
+      "name": "ScheduleMaintenanceVisitForOrgBody",
+      "kind": "type",
+      "file": "services/api/src/domain/ports/maintenance-contracts.service.port.ts",
+      "members": []
+    },
+    {
+      "name": "CreateOrderGiverForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/order-givers.service.port.ts",
+      "members": [
+        "kind",
+        "firstName",
+        "lastName",
+        "companyName",
+        "legalIdentifier",
+        "email",
+        "phone",
+        "mobile",
+        "address",
+        "notes"
+      ]
+    },
+    {
+      "name": "UpdateOrderGiverForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/order-givers.service.port.ts",
+      "members": [
+        "kind",
+        "firstName",
+        "lastName",
+        "companyName",
+        "legalIdentifier",
+        "email",
+        "phone",
+        "mobile",
+        "address",
+        "notes"
+      ]
+    },
+    {
+      "name": "SearchResultItem",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/search.service.port.ts",
+      "members": [
+        "id",
+        "type",
+        "title",
+        "subtitle",
+        "url"
+      ]
+    },
+    {
+      "name": "GlobalSearchResponse",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/search.service.port.ts",
+      "members": [
+        "query",
+        "results",
+        "counts"
+      ]
+    },
+    {
+      "name": "CreateArticleForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/stock.service.port.ts",
+      "members": [
+        "name",
+        "reference",
+        "description",
+        "unit",
+        "defaultPrice",
+        "initialStock",
+        "locationId",
+        "reorderPoint",
+        "targetStock",
+        "isActive"
+      ]
+    },
+    {
+      "name": "UpdateArticleForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/stock.service.port.ts",
+      "members": [
+        "name",
+        "reference",
+        "description",
+        "unit",
+        "defaultPrice",
+        "reorderPoint",
+        "targetStock",
+        "isActive"
+      ]
+    },
+    {
+      "name": "CreatePrestationForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/stock.service.port.ts",
+      "members": [
+        "name",
+        "reference",
+        "description",
+        "unit",
+        "defaultPrice",
+        "defaultTvaRate",
+        "isActive"
+      ]
+    },
+    {
+      "name": "UpdatePrestationForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/stock.service.port.ts",
+      "members": [
+        "name",
+        "reference",
+        "description",
+        "unit",
+        "defaultPrice",
+        "defaultTvaRate",
+        "isActive"
+      ]
+    },
+    {
+      "name": "CreateArticleMovementForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/stock.service.port.ts",
+      "members": [
+        "articleId",
+        "movementType",
+        "quantity",
+        "note",
+        "reason",
+        "locationId",
+        "interventionId",
+        "caseId"
+      ]
+    },
+    {
+      "name": "AddInterventionArticleUsageForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/stock.service.port.ts",
+      "members": [
+        "caseId",
+        "articleId",
+        "quantity",
+        "movementType",
+        "locationId",
+        "note"
+      ]
+    },
+    {
+      "name": "SetInterventionPrestationUsagesForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/stock.service.port.ts",
+      "members": [
+        "caseId",
+        "usages"
+      ]
+    },
+    {
+      "name": "CreateStockLocationForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/stock.service.port.ts",
+      "members": [
+        "name",
+        "type",
+        "referenceId",
+        "address"
+      ]
+    },
+    {
+      "name": "UpdateStockLocationForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/stock.service.port.ts",
+      "members": [
+        "name",
+        "address"
+      ]
+    },
+    {
+      "name": "CreateStockTransferForOrgBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/ports/stock.service.port.ts",
+      "members": [
+        "articleId",
+        "sourceLocationId",
+        "destinationLocationId",
+        "quantity",
+        "note"
+      ]
+    },
+    {
+      "name": "SessionDeviceClass",
+      "kind": "type",
+      "file": "services/api/src/domain/users/session-label.ts",
+      "members": []
+    },
+    {
+      "name": "LlmCompletionResult",
+      "kind": "interface",
+      "file": "services/api/src/infrastructure/assistant/llm.client.ts",
+      "members": [
+        "content",
+        "provider"
+      ]
+    },
+    {
+      "name": "OfflineAssistantMatch",
+      "kind": "interface",
+      "file": "services/api/src/infrastructure/assistant/offline-reply.ts",
+      "members": [
+        "href",
+        "label",
+        "score"
+      ]
+    },
+    {
+      "name": "ProductDocChunk",
+      "kind": "interface",
+      "file": "services/api/src/infrastructure/assistant/product-docs.loader.ts",
+      "members": [
+        "id",
+        "title",
+        "text",
+        "pathPrefixes"
+      ]
+    },
+    {
+      "name": "UploadParams",
+      "kind": "interface",
+      "file": "services/api/src/domain/documents/ports/documents.service.port.ts",
+      "members": [
+        "organizationId",
+        "entityType",
+        "entityId",
+        "uploadedBy",
+        "originalName",
+        "mimeType",
+        "size",
+        "buffer",
+        "storageQuotaBytes"
+      ]
+    },
+    {
+      "name": "ExportResult",
+      "kind": "interface",
+      "file": "services/api/src/domain/exports/ports/exports.service.port.ts",
+      "members": [
+        "buffer",
+        "contentType",
+        "filename"
+      ]
+    },
+    {
+      "name": "BillingProviderAdapter",
+      "kind": "interface",
+      "file": "services/api/src/domain/integrations/providers/billing-provider.adapter.ts",
+      "members": [
+        "provider"
+      ]
+    },
+    {
+      "name": "BillingProvider",
+      "kind": "type",
+      "file": "services/api/src/domain/integrations/providers/invoice-sync.helpers.ts",
+      "members": []
+    },
+    {
+      "name": "OrganizationsListResult",
+      "kind": "interface",
+      "file": "services/api/src/domain/organizations/ports/organizations.service.port.ts",
+      "members": [
+        "organizations",
+        "total"
+      ]
+    },
+    {
+      "name": "CreateImpersonationAuditBody",
+      "kind": "interface",
+      "file": "services/api/src/domain/users/ports/impersonation-audit.service.port.ts",
+      "members": [
+        "impersonatorUserId",
+        "impersonatorEmail",
+        "targetUserId",
+        "targetEmail",
+        "organizationId",
+        "reason",
+        "expiresAt"
+      ]
+    },
+    {
+      "name": "PlatformUsersDirectoryResult",
+      "kind": "interface",
+      "file": "services/api/src/domain/users/ports/users.service.port.ts",
+      "members": [
+        "users",
+        "total"
+      ]
     }
   ]
 }

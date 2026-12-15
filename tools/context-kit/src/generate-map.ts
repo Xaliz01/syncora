@@ -3,19 +3,17 @@
  *
  * Uses ts-morph to extract modules, controllers + routes, providers,
  * schemas (entities) with their fields, and shared DTOs/types.
- * Writes output/repo-map.json and output/repo-map.md.
+ *
+ * Generic: scans from any project root that has a tsconfig.json.
+ * Finds NestJS patterns (decorators) in all .ts files under the root.
  */
 
 import { Project, Node, type ClassDeclaration } from "ts-morph";
 import * as path from "path";
 import * as fs from "fs";
+import { mapPath, mapMdPath, ensureDataDir } from "./project";
 
-const ROOT = path.resolve(__dirname, "..", "..", "..");
-const API_SRC = path.join(ROOT, "services", "api", "src");
-const SHARED_SRC = path.join(ROOT, "packages", "shared", "src");
-const OUT_DIR = path.join(__dirname, "..", "output");
-
-interface RouteInfo {
+export interface RouteInfo {
   method: string;
   path: string;
   handler: string;
@@ -23,7 +21,7 @@ interface RouteInfo {
   permissions: string[];
 }
 
-interface ControllerInfo {
+export interface ControllerInfo {
   name: string;
   basePath: string;
   file: string;
@@ -31,33 +29,33 @@ interface ControllerInfo {
   routes: RouteInfo[];
 }
 
-interface ProviderInfo {
+export interface ProviderInfo {
   name: string;
   file: string;
   kind: "service" | "port" | "mapper" | "guard" | "interceptor" | "scheduler" | "other";
 }
 
-interface FieldInfo {
+export interface FieldInfo {
   name: string;
   type: string;
   required: boolean;
 }
 
-interface SchemaInfo {
+export interface SchemaInfo {
   name: string;
   collection: string;
   file: string;
   fields: FieldInfo[];
 }
 
-interface SharedTypeInfo {
+export interface SharedTypeInfo {
   name: string;
   kind: "interface" | "type" | "enum" | "const";
   file: string;
   members: string[];
 }
 
-interface ModuleInfo {
+export interface ModuleInfo {
   name: string;
   file: string;
   imports: string[];
@@ -65,7 +63,7 @@ interface ModuleInfo {
   providers: string[];
 }
 
-interface RepoMap {
+export interface RepoMap {
   generatedAt: string;
   root: string;
   modules: ModuleInfo[];
@@ -75,8 +73,8 @@ interface RepoMap {
   sharedTypes: SharedTypeInfo[];
 }
 
-function rel(absPath: string): string {
-  return path.relative(ROOT, absPath).replace(/\\/g, "/");
+function rel(absPath: string, root: string): string {
+  return path.relative(root, absPath).replace(/\\/g, "/");
 }
 
 const HTTP_METHODS = new Set(["Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "All"]);
@@ -102,9 +100,7 @@ function extractGuards(decorators: { getName(): string; getArguments(): Node[] }
   const guards: string[] = [];
   for (const dec of decorators) {
     if (dec.getName() === "UseGuards") {
-      for (const arg of dec.getArguments()) {
-        guards.push(arg.getText());
-      }
+      for (const arg of dec.getArguments()) guards.push(arg.getText());
     }
   }
   return guards;
@@ -116,9 +112,7 @@ function extractPermissions(decorators: { getName(): string; getArguments(): Nod
     const name = dec.getName();
     if (name === "RequirePermissions" || name === "RequireAnyPermissions") {
       for (const arg of dec.getArguments()) {
-        if (Node.isStringLiteral(arg)) {
-          perms.push(arg.getLiteralText());
-        }
+        if (Node.isStringLiteral(arg)) perms.push(arg.getLiteralText());
       }
     }
   }
@@ -134,9 +128,7 @@ function extractRoutes(cls: ClassDeclaration): RouteInfo[] {
       if (HTTP_METHODS.has(decName)) {
         const args = dec.getArguments();
         let routePath = "";
-        if (args.length > 0 && Node.isStringLiteral(args[0])) {
-          routePath = args[0].getLiteralText();
-        }
+        if (args.length > 0 && Node.isStringLiteral(args[0])) routePath = args[0].getLiteralText();
         routes.push({
           method: decName.toUpperCase(),
           path: routePath,
@@ -150,25 +142,16 @@ function extractRoutes(cls: ClassDeclaration): RouteInfo[] {
   return routes;
 }
 
-function scanControllers(project: Project): ControllerInfo[] {
+function scanControllers(project: Project, root: string): ControllerInfo[] {
   const controllers: ControllerInfo[] = [];
-  const files = project
-    .getSourceFiles()
-    .filter(
-      (f) =>
-        f.getFilePath().includes("/presentation/http/") &&
-        f.getFilePath().endsWith(".controller.ts") &&
-        !f.getFilePath().includes("__tests__"),
-    );
-
-  for (const file of files) {
+  for (const file of project.getSourceFiles()) {
+    if (file.getFilePath().includes("__tests__") || file.getFilePath().includes(".spec.")) continue;
     for (const cls of file.getClasses()) {
-      const controllerDec = cls.getDecorator("Controller");
-      if (!controllerDec) continue;
+      if (!cls.getDecorator("Controller")) continue;
       controllers.push({
         name: cls.getName() || "Anonymous",
         basePath: extractControllerBasePath(cls),
-        file: rel(file.getFilePath()),
+        file: rel(file.getFilePath(), root),
         guards: extractGuards(cls.getDecorators()),
         routes: extractRoutes(cls),
       });
@@ -177,25 +160,19 @@ function scanControllers(project: Project): ControllerInfo[] {
   return controllers;
 }
 
-function scanModules(project: Project): ModuleInfo[] {
+function scanModules(project: Project, root: string): ModuleInfo[] {
   const modules: ModuleInfo[] = [];
-  const files = project
-    .getSourceFiles()
-    .filter((f) => f.getFilePath().includes("/modules/") && f.getFilePath().endsWith(".module.ts"));
-
-  for (const file of files) {
+  for (const file of project.getSourceFiles()) {
     for (const cls of file.getClasses()) {
       const moduleDec = cls.getDecorator("Module");
       if (!moduleDec) continue;
-
       const info: ModuleInfo = {
         name: cls.getName() || "Anonymous",
-        file: rel(file.getFilePath()),
+        file: rel(file.getFilePath(), root),
         imports: [],
         controllers: [],
         providers: [],
       };
-
       const args = moduleDec.getArguments();
       if (args.length > 0 && Node.isObjectLiteralExpression(args[0])) {
         const obj = args[0];
@@ -207,13 +184,11 @@ function scanModules(project: Project): ModuleInfo[] {
               const values = init.getElements().map((e) => {
                 if (Node.isObjectLiteralExpression(e)) {
                   const useCls = e.getProperty("useClass");
-                  if (useCls && Node.isPropertyAssignment(useCls)) {
+                  if (useCls && Node.isPropertyAssignment(useCls))
                     return useCls.getInitializer()?.getText() || e.getText();
-                  }
                   const provide = e.getProperty("provide");
-                  if (provide && Node.isPropertyAssignment(provide)) {
+                  if (provide && Node.isPropertyAssignment(provide))
                     return provide.getInitializer()?.getText() || e.getText();
-                  }
                 }
                 return e.getText();
               });
@@ -230,28 +205,23 @@ function scanModules(project: Project): ModuleInfo[] {
   return modules;
 }
 
-function scanProviders(project: Project): ProviderInfo[] {
+function scanProviders(project: Project, root: string): ProviderInfo[] {
   const providers: ProviderInfo[] = [];
   const seen = new Set<string>();
-  const files = project.getSourceFiles().filter((f) => {
-    const fp = f.getFilePath();
-    return (
-      fp.startsWith(API_SRC) &&
-      !fp.includes("__tests__") &&
-      !fp.includes(".spec.") &&
-      !fp.includes(".schema.") &&
-      !fp.includes(".controller.") &&
-      !fp.includes(".module.")
-    );
-  });
-
-  for (const file of files) {
+  for (const file of project.getSourceFiles()) {
+    const fp = file.getFilePath();
+    if (
+      fp.includes("__tests__") ||
+      fp.includes(".spec.") ||
+      fp.includes(".schema.") ||
+      fp.endsWith(".controller.ts") ||
+      fp.endsWith(".module.ts")
+    )
+      continue;
     for (const cls of file.getClasses()) {
       const name = cls.getName();
       if (!name || seen.has(name)) continue;
       seen.add(name);
-
-      const fp = file.getFilePath();
       let kind: ProviderInfo["kind"] = "other";
       if (fp.includes("/ports/") || name.startsWith("Abstract")) kind = "port";
       else if (fp.includes("/mappers/")) kind = "mapper";
@@ -259,36 +229,33 @@ function scanProviders(project: Project): ProviderInfo[] {
       else if (name.endsWith("Interceptor")) kind = "interceptor";
       else if (name.endsWith("Scheduler") || name.includes("Cron")) kind = "scheduler";
       else if (name.endsWith("Service")) kind = "service";
-
-      const injectable = cls.getDecorator("Injectable");
-      const isAbstract = cls.isAbstract();
-      if (injectable || isAbstract || kind === "port" || kind === "mapper") {
-        providers.push({ name, file: rel(fp), kind });
-      }
+      if (
+        cls.getDecorator("Injectable") ||
+        cls.isAbstract() ||
+        kind === "port" ||
+        kind === "mapper"
+      )
+        providers.push({ name, file: rel(fp, root), kind });
     }
-
     for (const fn of file.getFunctions()) {
       const name = fn.getName();
       if (!name || seen.has(name)) continue;
-      const fp = file.getFilePath();
       if (fp.includes("/mappers/")) {
         seen.add(name);
-        providers.push({ name, file: rel(fp), kind: "mapper" });
+        providers.push({ name, file: rel(fp, root), kind: "mapper" });
       }
     }
   }
   return providers;
 }
 
-function scanSchemas(project: Project): SchemaInfo[] {
+function scanSchemas(project: Project, root: string): SchemaInfo[] {
   const schemas: SchemaInfo[] = [];
-  const files = project.getSourceFiles().filter((f) => f.getFilePath().endsWith(".schema.ts"));
-
-  for (const file of files) {
+  for (const file of project.getSourceFiles()) {
+    if (!file.getFilePath().endsWith(".schema.ts")) continue;
     for (const cls of file.getClasses()) {
       const schemaDec = cls.getDecorator("Schema");
       if (!schemaDec) continue;
-
       let collection = "";
       const args = schemaDec.getArguments();
       if (args.length > 0 && Node.isObjectLiteralExpression(args[0])) {
@@ -298,17 +265,13 @@ function scanSchemas(project: Project): SchemaInfo[] {
           if (init && Node.isStringLiteral(init)) collection = init.getLiteralText();
         }
       }
-
       const fields: FieldInfo[] = [];
       for (const prop of cls.getProperties()) {
         const propDec = prop.getDecorator("Prop");
         let required = false;
         if (propDec) {
           const pArgs = propDec.getArguments();
-          if (pArgs.length > 0) {
-            const text = pArgs[0].getText();
-            required = text.includes("required: true");
-          }
+          if (pArgs.length > 0) required = pArgs[0].getText().includes("required: true");
         }
         fields.push({
           name: prop.getName(),
@@ -319,58 +282,50 @@ function scanSchemas(project: Project): SchemaInfo[] {
           required,
         });
       }
-
-      if (fields.length > 0 || collection) {
+      if (fields.length > 0 || collection)
         schemas.push({
           name: cls.getName() || "Anonymous",
           collection,
-          file: rel(file.getFilePath()),
+          file: rel(file.getFilePath(), root),
           fields,
         });
-      }
     }
   }
   return schemas;
 }
 
-function scanSharedTypes(project: Project): SharedTypeInfo[] {
+function scanSharedTypes(project: Project, root: string): SharedTypeInfo[] {
   const types: SharedTypeInfo[] = [];
-  const files = project
-    .getSourceFiles()
-    .filter(
-      (f) =>
-        f.getFilePath().startsWith(SHARED_SRC) &&
-        !f.getFilePath().includes("__tests__") &&
-        !f.getFilePath().includes(".spec."),
-    );
-
-  for (const file of files) {
+  for (const file of project.getSourceFiles()) {
+    if (file.getFilePath().includes("__tests__") || file.getFilePath().includes(".spec.")) continue;
     for (const iface of file.getInterfaces()) {
       if (!iface.isExported()) continue;
       types.push({
         name: iface.getName(),
         kind: "interface",
-        file: rel(file.getFilePath()),
+        file: rel(file.getFilePath(), root),
         members: iface.getProperties().map((p) => p.getName()),
       });
     }
-
     for (const alias of file.getTypeAliases()) {
       if (!alias.isExported()) continue;
       const typeNode = alias.getTypeNode();
       const members: string[] = [];
-      if (typeNode && Node.isTypeLiteral(typeNode)) {
+      if (typeNode && Node.isTypeLiteral(typeNode))
         for (const m of typeNode.getProperties()) members.push(m.getName());
-      }
-      types.push({ name: alias.getName(), kind: "type", file: rel(file.getFilePath()), members });
+      types.push({
+        name: alias.getName(),
+        kind: "type",
+        file: rel(file.getFilePath(), root),
+        members,
+      });
     }
-
     for (const en of file.getEnums()) {
       if (!en.isExported()) continue;
       types.push({
         name: en.getName(),
         kind: "enum",
-        file: rel(file.getFilePath()),
+        file: rel(file.getFilePath(), root),
         members: en.getMembers().map((m) => m.getName()),
       });
     }
@@ -378,20 +333,17 @@ function scanSharedTypes(project: Project): SharedTypeInfo[] {
   return types;
 }
 
-function generateMarkdown(map: RepoMap): string {
+export function generateMarkdown(map: RepoMap): string {
   const lines: string[] = [];
   lines.push("# Repo Map\n");
   lines.push(`Generated: ${map.generatedAt}\n`);
-
   lines.push("## Modules\n");
   lines.push("| Module | Imports | Controllers | Providers |");
   lines.push("|--------|---------|-------------|-----------|");
-  for (const m of map.modules) {
+  for (const m of map.modules)
     lines.push(
       `| ${m.name} | ${m.imports.length} | ${m.controllers.length} | ${m.providers.length} |`,
     );
-  }
-
   lines.push("\n## Controllers & Routes\n");
   for (const c of map.controllers) {
     lines.push(`### ${c.name} \`${c.basePath}\`\n`);
@@ -406,70 +358,104 @@ function generateMarkdown(map: RepoMap): string {
     }
     lines.push("");
   }
-
   lines.push("## Schemas (Entities)\n");
   lines.push("| Schema | Collection | Fields |");
   lines.push("|--------|------------|--------|");
   for (const s of map.schemas) {
     if (!s.collection) continue;
-    const fieldSummary = s.fields.map((f) => f.name).join(", ");
-    lines.push(`| ${s.name} | ${s.collection} | ${fieldSummary} |`);
+    lines.push(`| ${s.name} | ${s.collection} | ${s.fields.map((f) => f.name).join(", ")} |`);
   }
-
   lines.push("\n## Shared Types (top exports)\n");
   lines.push("| Name | Kind | File |");
   lines.push("|------|------|------|");
-  for (const t of map.sharedTypes.slice(0, 60)) {
-    lines.push(`| ${t.name} | ${t.kind} | ${t.file} |`);
-  }
+  for (const t of map.sharedTypes.slice(0, 60)) lines.push(`| ${t.name} | ${t.kind} | ${t.file} |`);
   if (map.sharedTypes.length > 60)
     lines.push(`| ... | ... | (${map.sharedTypes.length - 60} more) |`);
-
   lines.push("\n## Providers\n");
   const byKind: Record<string, ProviderInfo[]> = {};
-  for (const p of map.providers) {
-    (byKind[p.kind] ??= []).push(p);
-  }
+  for (const p of map.providers) (byKind[p.kind] ??= []).push(p);
   for (const [kind, list] of Object.entries(byKind)) {
     lines.push(`### ${kind} (${list.length})\n`);
-    for (const p of list) {
-      lines.push(`- ${p.name} — \`${p.file}\``);
-    }
+    for (const p of list) lines.push(`- ${p.name} — \`${p.file}\``);
     lines.push("");
   }
-
   return lines.join("\n");
 }
 
-function main() {
-  console.log("Scanning NestJS repo…");
-  const project = new Project({
-    tsConfigFilePath: path.join(API_SRC, "..", "tsconfig.json"),
-    skipAddingFilesFromTsConfig: true,
+/**
+ * Find all tsconfig.json files in a project and create a ts-morph Project
+ * that covers all TypeScript sources.
+ */
+function findTsConfigs(projectRoot: string): string[] {
+  const configs: string[] = [];
+  const candidates = [
+    "tsconfig.json",
+    "services/api/tsconfig.json",
+    "packages/shared/tsconfig.json",
+    "apps/*/tsconfig.json",
+    "src/tsconfig.json",
+  ];
+  for (const c of candidates) {
+    if (c.includes("*")) {
+      const dir = path.dirname(c);
+      const base = path.basename(c);
+      const parentDir = path.join(projectRoot, path.dirname(dir));
+      if (fs.existsSync(parentDir)) {
+        for (const entry of fs.readdirSync(parentDir)) {
+          const full = path.join(parentDir, entry, base);
+          if (fs.existsSync(full)) configs.push(full);
+        }
+      }
+    } else {
+      const full = path.join(projectRoot, c);
+      if (fs.existsSync(full)) configs.push(full);
+    }
+  }
+  return configs;
+}
+
+export function generateMap(projectRoot: string): RepoMap {
+  const tsConfigs = findTsConfigs(projectRoot);
+  const mainConfig = tsConfigs[0];
+  if (!mainConfig) {
+    throw new Error(`No tsconfig.json found in ${projectRoot}. Cannot scan TypeScript sources.`);
+  }
+
+  const project = new Project({ tsConfigFilePath: mainConfig, skipAddingFilesFromTsConfig: true });
+  project.addSourceFilesAtPaths([path.join(projectRoot, "**/*.ts")]);
+
+  const ignorePatterns = ["node_modules", "dist", ".next", "coverage", ".context-kit"];
+  const sourceFiles = project.getSourceFiles().filter((f) => {
+    const fp = f.getFilePath();
+    return !ignorePatterns.some((p) => fp.includes(`/${p}/`));
   });
+  for (const sf of project.getSourceFiles()) {
+    if (!sourceFiles.includes(sf)) project.removeSourceFile(sf);
+  }
 
-  project.addSourceFilesAtPaths([path.join(API_SRC, "**/*.ts"), path.join(SHARED_SRC, "**/*.ts")]);
-
-  console.log(`  ${project.getSourceFiles().length} source files loaded`);
-
-  const map: RepoMap = {
+  return {
     generatedAt: new Date().toISOString(),
-    root: ROOT,
-    modules: scanModules(project),
-    controllers: scanControllers(project),
-    providers: scanProviders(project),
-    schemas: scanSchemas(project),
-    sharedTypes: scanSharedTypes(project),
+    root: projectRoot,
+    modules: scanModules(project, projectRoot),
+    controllers: scanControllers(project, projectRoot),
+    providers: scanProviders(project, projectRoot),
+    schemas: scanSchemas(project, projectRoot),
+    sharedTypes: scanSharedTypes(project, projectRoot),
   };
+}
 
+export function writeMap(projectRoot: string, map: RepoMap): void {
+  ensureDataDir(projectRoot);
+  fs.writeFileSync(mapPath(projectRoot), JSON.stringify(map, null, 2));
+  fs.writeFileSync(mapMdPath(projectRoot), generateMarkdown(map));
+}
+
+export function runGenerateMap(projectRoot: string): void {
+  console.log(`Scanning ${projectRoot}…`);
+  const map = generateMap(projectRoot);
+  writeMap(projectRoot, map);
   console.log(
     `  ${map.modules.length} modules, ${map.controllers.length} controllers, ${map.schemas.length} schemas, ${map.providers.length} providers, ${map.sharedTypes.length} shared types`,
   );
-
-  fs.mkdirSync(OUT_DIR, { recursive: true });
-  fs.writeFileSync(path.join(OUT_DIR, "repo-map.json"), JSON.stringify(map, null, 2));
-  fs.writeFileSync(path.join(OUT_DIR, "repo-map.md"), generateMarkdown(map));
-  console.log(`Map written to ${path.relative(process.cwd(), OUT_DIR)}/repo-map.{json,md}`);
+  console.log(`Map written to ${path.relative(process.cwd(), mapPath(projectRoot))}`);
 }
-
-main();

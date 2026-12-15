@@ -14,9 +14,13 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { resolveProjectRoot, tokenUsagePath, ensureDataDir } from "./project";
 
-const OUT_DIR = path.join(__dirname, "..", "output");
-const JSONL_PATH = path.join(OUT_DIR, "token-usage.jsonl");
+function getJsonlPath(rootArg?: string): string {
+  const root = resolveProjectRoot({ explicit: rootArg });
+  if (root) return tokenUsagePath(root);
+  return path.join(process.cwd(), ".context-kit", "token-usage.jsonl");
+}
 
 interface AnyRecord {
   timestamp: string;
@@ -344,20 +348,22 @@ function printReport(s: Summary) {
   console.log("");
 }
 
-function main() {
+export function runTokenReport(rootArg?: string): void {
   const args = process.argv.slice(2);
   let records: AnyRecord[] = [];
+  const jsonlPath = getJsonlPath(rootArg);
 
   if (args.includes("--sample")) {
     records = generateSampleData();
-    fs.mkdirSync(OUT_DIR, { recursive: true });
-    const samplePath = path.join(OUT_DIR, "token-usage.jsonl");
+    const root = resolveProjectRoot({ explicit: rootArg }) || process.cwd();
+    ensureDataDir(root);
+    const samplePath = tokenUsagePath(root);
     fs.writeFileSync(samplePath, records.map((r) => JSON.stringify(r)).join("\n") + "\n");
     console.log(
       `Sample data written to ${path.relative(process.cwd(), samplePath)} (${records.length} records)`,
     );
   } else {
-    records = parseJsonl(JSONL_PATH);
+    records = parseJsonl(jsonlPath);
 
     const csvIdx = args.indexOf("--csv");
     if (csvIdx >= 0 && args[csvIdx + 1]) {
@@ -368,7 +374,7 @@ function main() {
 
     if (records.length === 0) {
       console.log("No token usage data found.");
-      console.log(`Expected JSONL at: ${JSONL_PATH}`);
+      console.log(`Expected JSONL at: ${jsonlPath}`);
       console.log(
         "Run with --sample to generate sample data, or --csv <file> to import Cursor usage export.",
       );
@@ -380,4 +386,4 @@ function main() {
   printReport(summary);
 }
 
-main();
+runTokenReport();
