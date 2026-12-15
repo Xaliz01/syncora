@@ -6,7 +6,36 @@
     "enabled": true,
     "windowSize": 8,
     "warnAfter": 3,
-    "blockAfter": 5
+    "blockAfter": 5,
+    "ignoreTools": [
+      "Read",
+      "read_file",
+      "Grep",
+      "grep",
+      "Glob",
+      "glob",
+      "list_dir",
+      "list_directory",
+      "codebase_search",
+      "file_search",
+      "search_files",
+      "AwaitShell",
+      "GetDynamicTools"
+    ],
+    "ignoreToolPatterns": [
+      "^await",
+      "^poll",
+      "^sleep",
+      "^wait",
+      "^read",
+      "^list",
+      "^search",
+      "^find",
+      "^get_",
+      "^check_",
+      "^view_",
+      "^show_"
+    ]
   },
 
   "repeatedShellFailures": {

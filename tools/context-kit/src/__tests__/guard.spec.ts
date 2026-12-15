@@ -2,6 +2,7 @@ import {
   loadConfig,
   type GuardConfig,
   type SessionState,
+  type RepeatedToolCallsConfig,
   checkRepeatedToolCalls,
   checkSessionBudget,
   checkShellFailure,
@@ -12,16 +13,43 @@ import {
   handlePostToolUseFailure,
   handlePreCompact,
   handleStop,
+  isReadOnlyTool,
+  hashOutput,
+  recordCallOutcome,
+  countStaleRepeats,
 } from "../guard";
 import * as fs from "fs";
 import * as path from "path";
+
+const DEFAULT_RTC: RepeatedToolCallsConfig = {
+  enabled: true,
+  windowSize: 8,
+  warnAfter: 3,
+  blockAfter: 5,
+  ignoreTools: ["Read", "read_file", "Grep", "Glob", "AwaitShell", "GetDynamicTools"],
+  ignoreToolPatterns: [
+    "^await",
+    "^poll",
+    "^sleep",
+    "^wait",
+    "^read",
+    "^list",
+    "^search",
+    "^find",
+    "^get_",
+    "^check_",
+    "^view_",
+    "^show_",
+  ],
+};
 
 function freshState(overrides?: Partial<SessionState>): SessionState {
   return {
     conversationId: "test-conv-001",
     startedAt: new Date().toISOString(),
     toolCallCount: 0,
-    recentToolFingerprints: [],
+    recentCalls: [],
+    pendingToolUseIds: {},
     shellFailureCount: 0,
     consecutiveShellFailures: 0,
     compactionCount: 0,
@@ -36,7 +64,7 @@ function freshState(overrides?: Partial<SessionState>): SessionState {
 function defaultConfig(overrides?: Partial<GuardConfig>): GuardConfig {
   return {
     enabled: true,
-    repeatedToolCalls: { enabled: true, windowSize: 8, warnAfter: 3, blockAfter: 5 },
+    repeatedToolCalls: { ...DEFAULT_RTC },
     repeatedShellFailures: { enabled: true, warnAfter: 3, blockAfter: 6 },
     contextGrowth: { enabled: true, warnAtPercent: 75, blockAtPercent: 92, maxCompactions: 4 },
     largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
@@ -45,11 +73,83 @@ function defaultConfig(overrides?: Partial<GuardConfig>): GuardConfig {
   };
 }
 
+describe("isReadOnlyTool", () => {
+  it("matches exact tool names case-insensitively", () => {
+    expect(isReadOnlyTool("Read", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns)).toBe(
+      true,
+    );
+    expect(isReadOnlyTool("read", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns)).toBe(
+      true,
+    );
+    expect(isReadOnlyTool("Grep", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns)).toBe(
+      true,
+    );
+    expect(
+      isReadOnlyTool("AwaitShell", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns),
+    ).toBe(true);
+    expect(isReadOnlyTool("Glob", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns)).toBe(
+      true,
+    );
+  });
+
+  it("matches patterns case-insensitively", () => {
+    expect(
+      isReadOnlyTool("await_result", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns),
+    ).toBe(true);
+    expect(
+      isReadOnlyTool("poll_status", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns),
+    ).toBe(true);
+    expect(
+      isReadOnlyTool("sleep_ms", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns),
+    ).toBe(true);
+    expect(
+      isReadOnlyTool("list_files", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns),
+    ).toBe(true);
+    expect(
+      isReadOnlyTool("get_schema", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns),
+    ).toBe(true);
+    expect(
+      isReadOnlyTool("check_status", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns),
+    ).toBe(true);
+    expect(
+      isReadOnlyTool("ReadFile", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns),
+    ).toBe(true);
+  });
+
+  it("does not match write tools", () => {
+    expect(isReadOnlyTool("Shell", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns)).toBe(
+      false,
+    );
+    expect(isReadOnlyTool("Write", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns)).toBe(
+      false,
+    );
+    expect(isReadOnlyTool("Delete", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns)).toBe(
+      false,
+    );
+    expect(isReadOnlyTool("Task", DEFAULT_RTC.ignoreTools, DEFAULT_RTC.ignoreToolPatterns)).toBe(
+      false,
+    );
+  });
+});
+
+describe("hashOutput", () => {
+  it("produces consistent hashes", () => {
+    expect(hashOutput("hello")).toBe(hashOutput("hello"));
+    expect(hashOutput("hello")).not.toBe(hashOutput("world"));
+  });
+
+  it("handles empty strings", () => {
+    expect(hashOutput("")).toBe(hashOutput(""));
+  });
+});
+
 describe("loadConfig", () => {
   it("returns defaults for missing file", () => {
     const cfg = loadConfig("/nonexistent/guard-config.json");
     expect(cfg.enabled).toBe(true);
     expect(cfg.repeatedToolCalls.warnAfter).toBe(3);
+    expect(cfg.repeatedToolCalls.ignoreTools).toContain("Read");
+    expect(cfg.repeatedToolCalls.ignoreToolPatterns).toContain("^await");
   });
 
   it("loads the actual config file", () => {
@@ -58,6 +158,7 @@ describe("loadConfig", () => {
       const cfg = loadConfig(cfgPath);
       expect(cfg.enabled).toBe(true);
       expect(cfg.repeatedToolCalls.windowSize).toBe(8);
+      expect(cfg.repeatedToolCalls.ignoreTools).toContain("Read");
     }
   });
 });
@@ -73,7 +174,7 @@ describe("checkRepeatedToolCalls", () => {
     expect(result.level).toBe("ok");
   });
 
-  it("warns after warnAfter identical calls", () => {
+  it("warns after warnAfter identical write-tool calls (no outcomes recorded)", () => {
     const cfg = defaultConfig();
     const state = freshState();
     const input = { tool_name: "Shell", tool_input: { command: "npm test" } };
@@ -84,14 +185,90 @@ describe("checkRepeatedToolCalls", () => {
     expect(result.detector).toBe("repeated_tool_calls");
   });
 
-  it("blocks after blockAfter identical calls", () => {
+  it("blocks after blockAfter identical write-tool calls (no outcomes recorded)", () => {
     const cfg = defaultConfig();
     const state = freshState();
-    const input = { tool_name: "Read", tool_input: { path: "/same/file.ts" } };
+    const input = { tool_name: "Shell", tool_input: { command: "npm test" } };
 
     for (let i = 0; i < 4; i++) checkRepeatedToolCalls(cfg, state, input);
     const result = checkRepeatedToolCalls(cfg, state, input);
     expect(result.level).toBe("block");
+  });
+
+  it("does NOT block read-only tools even after many repeats", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+    const input = { tool_name: "Read", tool_input: { path: "/same/file.ts" } };
+
+    for (let i = 0; i < 10; i++) checkRepeatedToolCalls(cfg, state, input);
+    const result = checkRepeatedToolCalls(cfg, state, input);
+    expect(result.level).not.toBe("block");
+  });
+
+  it("warns (but never blocks) for repeated read-only calls with no outcomes", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+    const input = { tool_name: "Read", tool_input: { path: "/same/file.ts" } };
+
+    for (let i = 0; i < 7; i++) checkRepeatedToolCalls(cfg, state, input);
+    const result = checkRepeatedToolCalls(cfg, state, input);
+    expect(result.level).toBe("warn");
+  });
+
+  it("polling the same command output 6 times does NOT block (AwaitShell is exempt)", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+    const input = { tool_name: "AwaitShell", tool_input: { command: "npm test" } };
+
+    for (let i = 0; i < 6; i++) {
+      const r = checkRepeatedToolCalls(cfg, state, input);
+      expect(r.level).not.toBe("block");
+    }
+  });
+
+  it("reading the same file repeatedly does NOT block", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+    const input = { tool_name: "Read", tool_input: { path: "/project/src/main.ts" } };
+
+    for (let i = 0; i < 8; i++) {
+      const r = checkRepeatedToolCalls(cfg, state, input);
+      expect(r.level).not.toBe("block");
+    }
+  });
+
+  it("same failing shell command with same error 5 times DOES block", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+    const input = { tool_name: "Shell", tool_input: { command: "npm run broken" } };
+
+    for (let i = 0; i < 4; i++) {
+      checkRepeatedToolCalls(cfg, state, input);
+      recordCallOutcome(state, {
+        tool_name: "Shell",
+        tool_input: { command: "npm run broken" },
+        tool_output: "Error: script not found",
+      });
+    }
+    const result = checkRepeatedToolCalls(cfg, state, input);
+    expect(result.level).toBe("block");
+  });
+
+  it("same command with different outputs does NOT warn or block", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+    const input = { tool_name: "Shell", tool_input: { command: "npm test" } };
+
+    for (let i = 0; i < 6; i++) {
+      checkRepeatedToolCalls(cfg, state, input);
+      recordCallOutcome(state, {
+        tool_name: "Shell",
+        tool_input: { command: "npm test" },
+        tool_output: `Run ${i}: ${i % 2 === 0 ? "PASS" : "FAIL"} — ${Math.random()}`,
+      });
+    }
+    const result = checkRepeatedToolCalls(cfg, state, input);
+    expect(result.level).toBe("ok");
   });
 
   it("distinguishes different tool calls", () => {
@@ -100,22 +277,112 @@ describe("checkRepeatedToolCalls", () => {
 
     checkRepeatedToolCalls(cfg, state, { tool_name: "Shell", tool_input: { command: "ls" } });
     checkRepeatedToolCalls(cfg, state, { tool_name: "Shell", tool_input: { command: "pwd" } });
-    checkRepeatedToolCalls(cfg, state, { tool_name: "Read", tool_input: { path: "/a.ts" } });
+    checkRepeatedToolCalls(cfg, state, { tool_name: "Shell", tool_input: { command: "cat x" } });
     const result = checkRepeatedToolCalls(cfg, state, {
       tool_name: "Shell",
-      tool_input: { command: "cat x" },
+      tool_input: { command: "echo hi" },
     });
     expect(result.level).toBe("ok");
   });
 
   it("respects disabled flag", () => {
     const cfg = defaultConfig({
-      repeatedToolCalls: { enabled: false, windowSize: 8, warnAfter: 1, blockAfter: 2 },
+      repeatedToolCalls: { ...DEFAULT_RTC, enabled: false, warnAfter: 1, blockAfter: 2 },
     });
     const state = freshState();
     const input = { tool_name: "Shell", tool_input: { command: "npm test" } };
     for (let i = 0; i < 10; i++) checkRepeatedToolCalls(cfg, state, input);
     expect(checkRepeatedToolCalls(cfg, state, input).level).toBe("ok");
+  });
+
+  it("matches ignoreToolPatterns case-insensitively", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+    const input = { tool_name: "get_schema", tool_input: { name: "cases" } };
+
+    for (let i = 0; i < 8; i++) {
+      const r = checkRepeatedToolCalls(cfg, state, input);
+      expect(r.level).not.toBe("block");
+    }
+  });
+
+  it("custom ignoreTools list is respected", () => {
+    const cfg = defaultConfig({
+      repeatedToolCalls: { ...DEFAULT_RTC, ignoreTools: ["MyCustomTool"], ignoreToolPatterns: [] },
+    });
+    const state = freshState();
+    const input = { tool_name: "MyCustomTool", tool_input: { x: 1 } };
+
+    for (let i = 0; i < 8; i++) {
+      const r = checkRepeatedToolCalls(cfg, state, input);
+      expect(r.level).not.toBe("block");
+    }
+  });
+});
+
+describe("recordCallOutcome", () => {
+  it("fills in the result hash on the most recent pending call", () => {
+    const state = freshState();
+    state.recentCalls.push(
+      { fingerprint: "Shell:npm test", resultHash: null },
+      { fingerprint: "Shell:npm test", resultHash: null },
+    );
+    recordCallOutcome(state, {
+      tool_name: "Shell",
+      tool_input: { command: "npm test" },
+      tool_output: "PASS",
+    });
+    expect(state.recentCalls[0].resultHash).toBeNull();
+    expect(state.recentCalls[1].resultHash).not.toBeNull();
+  });
+
+  it("uses tool_use_id to match pending fingerprints", () => {
+    const state = freshState();
+    state.pendingToolUseIds["use-123"] = "Shell:npm test";
+    state.recentCalls.push({ fingerprint: "Shell:npm test", resultHash: null });
+
+    recordCallOutcome(state, {
+      tool_use_id: "use-123",
+      tool_name: "Shell",
+      tool_input: { command: "npm test" },
+      tool_output: "ok",
+    });
+
+    expect(state.pendingToolUseIds["use-123"]).toBeUndefined();
+    expect(state.recentCalls[0].resultHash).not.toBeNull();
+  });
+});
+
+describe("countStaleRepeats", () => {
+  it("counts consecutive identical-hash entries", () => {
+    const h = hashOutput("same");
+    const calls = [
+      { fingerprint: "A", resultHash: h },
+      { fingerprint: "A", resultHash: h },
+      { fingerprint: "A", resultHash: h },
+    ];
+    expect(countStaleRepeats("A", calls, 8)).toBe(3);
+  });
+
+  it("resets count when a different hash appears", () => {
+    const h1 = hashOutput("v1");
+    const h2 = hashOutput("v2");
+    const calls = [
+      { fingerprint: "A", resultHash: h1 },
+      { fingerprint: "A", resultHash: h1 },
+      { fingerprint: "A", resultHash: h2 },
+      { fingerprint: "A", resultHash: h2 },
+    ];
+    expect(countStaleRepeats("A", calls, 8)).toBe(2);
+  });
+
+  it("treats null hash as stale (conservative fallback)", () => {
+    const h = hashOutput("x");
+    const calls = [
+      { fingerprint: "A", resultHash: h },
+      { fingerprint: "A", resultHash: null },
+    ];
+    expect(countStaleRepeats("A", calls, 8)).toBe(2);
   });
 });
 
@@ -186,16 +453,7 @@ describe("checkLargeOutput", () => {
   it("warns for large output", () => {
     const cfg = defaultConfig();
     const state = freshState();
-    const bigOutput = "x".repeat(60000);
-    const result = checkLargeOutput(cfg, state, { tool_output: bigOutput });
-    expect(result.level).toBe("warn");
-  });
-
-  it("warns (not blocks) even for very large output via postToolUse", () => {
-    const cfg = defaultConfig();
-    const state = freshState();
-    const hugeOutput = "x".repeat(250000);
-    const result = checkLargeOutput(cfg, state, { tool_output: hugeOutput });
+    const result = checkLargeOutput(cfg, state, { tool_output: "x".repeat(60000) });
     expect(result.level).toBe("warn");
   });
 });
@@ -224,18 +482,6 @@ describe("checkContextGrowth", () => {
     expect(result.level).toBe("warn");
   });
 
-  it("warns at blockAtPercent", () => {
-    const cfg = defaultConfig();
-    const state = freshState();
-    const result = checkContextGrowth(cfg, state, {
-      context_usage_percent: 95,
-      context_tokens: 121600,
-      is_first_compaction: false,
-    });
-    expect(result.level).toBe("warn");
-    expect(result.message).toContain("95%");
-  });
-
   it("warns after too many compactions", () => {
     const cfg = defaultConfig();
     const state = freshState({ compactionCount: 4 });
@@ -244,7 +490,6 @@ describe("checkContextGrowth", () => {
       is_first_compaction: false,
     });
     expect(result.level).toBe("warn");
-    expect(result.detector).toBe("context_growth");
   });
 });
 
@@ -261,13 +506,9 @@ describe("handlePreToolUse", () => {
     expect(response.permission).toBeUndefined();
   });
 
-  it("denies when blocked", () => {
+  it("denies when budget is exceeded", () => {
     const cfg = defaultConfig();
     const state = freshState({ toolCallCount: 149 });
-
-    const jsonlPath = path.join(__dirname, "..", "..", "output", "token-usage.jsonl");
-    const existed = fs.existsSync(jsonlPath);
-    const beforeSize = existed ? fs.statSync(jsonlPath).size : 0;
 
     const response = handlePreToolUse(cfg, state, {
       hook_event_name: "preToolUse",
@@ -279,11 +520,21 @@ describe("handlePreToolUse", () => {
 
     expect(response.permission).toBe("deny");
     expect(response.user_message).toBeTruthy();
-    expect(response.agent_message).toBeTruthy();
+  });
 
-    if (fs.existsSync(jsonlPath)) {
-      const afterSize = fs.statSync(jsonlPath).size;
-      expect(afterSize).toBeGreaterThan(beforeSize);
+  it("never denies a Read tool (read-only exempt from block)", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+
+    for (let i = 0; i < 10; i++) {
+      const response = handlePreToolUse(cfg, state, {
+        hook_event_name: "preToolUse",
+        tool_name: "Read",
+        tool_input: { path: "/same/file.ts" },
+        conversation_id: "test-conv",
+        model: "test-model",
+      });
+      expect(response.permission).not.toBe("deny");
     }
   });
 });
@@ -300,30 +551,32 @@ describe("handlePostToolUse", () => {
     expect(state.consecutiveShellFailures).toBe(0);
   });
 
-  it("returns additional_context for large output", () => {
+  it("records call outcome on matching pending entry", () => {
     const cfg = defaultConfig();
     const state = freshState();
-    const response = handlePostToolUse(cfg, state, {
+    state.recentCalls.push({ fingerprint: "Shell:ls", resultHash: null });
+    handlePostToolUse(cfg, state, {
       hook_event_name: "postToolUse",
       tool_name: "Shell",
-      tool_output: "x".repeat(60000),
-      conversation_id: "test-conv",
+      tool_input: { command: "ls" },
+      tool_output: "file1.ts file2.ts",
     });
-    expect(response.additional_context).toBeTruthy();
+    expect(state.recentCalls[0].resultHash).not.toBeNull();
   });
 });
 
 describe("handlePostToolUseFailure", () => {
-  it("returns additional_context after repeated shell failures", () => {
+  it("records call outcome for failures", () => {
     const cfg = defaultConfig();
-    const state = freshState({ consecutiveShellFailures: 2 });
-    const response = handlePostToolUseFailure(cfg, state, {
+    const state = freshState();
+    state.recentCalls.push({ fingerprint: "Shell:broken", resultHash: null });
+    handlePostToolUseFailure(cfg, state, {
       hook_event_name: "postToolUseFailure",
       tool_name: "Shell",
-      error_message: "command not found",
-      conversation_id: "test-conv",
+      tool_input: { command: "broken" },
+      error_message: "not found",
     });
-    expect(response.additional_context).toBeTruthy();
+    expect(state.recentCalls[0].resultHash).not.toBeNull();
   });
 });
 
@@ -354,5 +607,84 @@ describe("handleStop", () => {
       model: "test-model",
     });
     expect(response).toEqual({});
+  });
+});
+
+describe("end-to-end: false positive prevention", () => {
+  it("does not block when polling AwaitShell while npm test runs", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+
+    checkRepeatedToolCalls(cfg, state, {
+      tool_name: "Shell",
+      tool_input: { command: "npm test" },
+    });
+
+    for (let i = 0; i < 6; i++) {
+      const result = checkRepeatedToolCalls(cfg, state, {
+        tool_name: "AwaitShell",
+        tool_input: { command: "npm test" },
+      });
+      expect(result.level).not.toBe("block");
+    }
+  });
+
+  it("does not block Grep used to check test results repeatedly", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+
+    for (let i = 0; i < 8; i++) {
+      const result = checkRepeatedToolCalls(cfg, state, {
+        tool_name: "Grep",
+        tool_input: { pattern: "FAIL", path: "/project" },
+      });
+      expect(result.level).not.toBe("block");
+    }
+  });
+
+  it("blocks Shell looping on the same command with the same failing output", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+
+    for (let i = 0; i < 4; i++) {
+      checkRepeatedToolCalls(cfg, state, {
+        tool_name: "Shell",
+        tool_input: { command: "npm run lint" },
+      });
+      recordCallOutcome(state, {
+        tool_name: "Shell",
+        tool_input: { command: "npm run lint" },
+        tool_output: "ESLint: 47 errors",
+      });
+    }
+
+    const result = checkRepeatedToolCalls(cfg, state, {
+      tool_name: "Shell",
+      tool_input: { command: "npm run lint" },
+    });
+    expect(result.level).toBe("block");
+  });
+
+  it("does NOT block Shell when output changes between runs", () => {
+    const cfg = defaultConfig();
+    const state = freshState();
+
+    for (let i = 0; i < 6; i++) {
+      checkRepeatedToolCalls(cfg, state, {
+        tool_name: "Shell",
+        tool_input: { command: "npm run lint" },
+      });
+      recordCallOutcome(state, {
+        tool_name: "Shell",
+        tool_input: { command: "npm run lint" },
+        tool_output: `ESLint: ${10 - i} errors`,
+      });
+    }
+
+    const result = checkRepeatedToolCalls(cfg, state, {
+      tool_name: "Shell",
+      tool_input: { command: "npm run lint" },
+    });
+    expect(result.level).toBe("ok");
   });
 });

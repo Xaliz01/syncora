@@ -40,14 +40,38 @@ npm run generate-map -w @planwise/context-kit
 
 ### What it detects
 
-| Detector                          | Hook                 | Warn           | Block         | Corrective suggestion                       |
-| --------------------------------- | -------------------- | -------------- | ------------- | ------------------------------------------- |
-| **Repeated identical tool calls** | `preToolUse`         | 3x in last 8   | 5x in last 8  | Change approach, use `build_context_bundle` |
-| **Repeated shell failures**       | `postToolUseFailure` | 3 consecutive  | 6 consecutive | Analyze error, change approach              |
-| **Context growing too large**     | `preCompact`         | 75% full       | 92% full      | Start new chat, switch model                |
-| **Too many compactions**          | `preCompact`         | >4 compactions | —             | Start new chat                              |
-| **Very large tool outputs**       | `postToolUse`        | >50K chars     | >200K chars   | Use targeted queries                        |
-| **Session tool budget**           | `preToolUse`         | 80 calls       | 150 calls     | Finish up or new chat                       |
+| Detector                          | Hook                 | Warn                | Block               | Corrective suggestion                       |
+| --------------------------------- | -------------------- | ------------------- | ------------------- | ------------------------------------------- |
+| **Repeated identical tool calls** | `preToolUse`         | 3x same call+result | 5x same call+result | Change approach, use `build_context_bundle` |
+| **Repeated shell failures**       | `postToolUseFailure` | 3 consecutive       | 6 consecutive       | Analyze error, change approach              |
+| **Context growing too large**     | `preCompact`         | 75% full            | 92% full            | Start new chat, switch model                |
+| **Too many compactions**          | `preCompact`         | >4 compactions      | —                   | Start new chat                              |
+| **Very large tool outputs**       | `postToolUse`        | >50K chars          | >200K chars         | Use targeted queries                        |
+| **Session tool budget**           | `preToolUse`         | 80 calls            | 150 calls           | Finish up or new chat                       |
+
+### Outcome-aware loop detection
+
+The repeated-tool-call detector tracks **call + result** pairs, not just call fingerprints:
+
+- In `preToolUse`, the guard records the call fingerprint (tool name + input).
+- In `postToolUse` / `postToolUseFailure`, the guard records a hash of the result/error.
+- A repeat is "stale" only when the **same call also produced the same output**. If the same command returns a different result (e.g., fewer lint errors, a passing test), the consecutive count resets — that's progress.
+- When no result has been recorded yet (first call, or pending), the call is conservatively counted as stale.
+
+### Read-only tool exemption
+
+Read-only and polling tools are **never blocked**, only warned. This prevents false positives when an agent legitimately re-reads a file or polls a running command.
+
+Default exempt tools: `Read`, `read_file`, `Grep`, `Glob`, `AwaitShell`, `GetDynamicTools`, `list_dir`, `codebase_search`, `file_search`, `search_files`, plus any tool matching patterns like `^await`, `^poll`, `^read`, `^list`, `^search`, `^get_`, etc.
+
+Customize in `guard-config.json`:
+
+```json
+"repeatedToolCalls": {
+  "ignoreTools": ["Read", "Grep", "Glob", "AwaitShell", "MyCustomReadTool"],
+  "ignoreToolPatterns": ["^await", "^poll", "^read", "^list", "^get_"]
+}
+```
 
 ### How it responds
 
@@ -70,7 +94,9 @@ Edit `tools/context-kit/guard-config.json`:
     "enabled": true,
     "windowSize": 8,
     "warnAfter": 3,
-    "blockAfter": 5
+    "blockAfter": 5,
+    "ignoreTools": ["Read", "Grep", "Glob", "AwaitShell", "GetDynamicTools", "..."],
+    "ignoreToolPatterns": ["^await", "^poll", "^read", "^list", "^get_", "..."]
   },
   "repeatedShellFailures": { "enabled": true, "warnAfter": 3, "blockAfter": 6 },
   "contextGrowth": {
@@ -94,31 +120,35 @@ Edit `tools/context-kit/guard-config.json`:
 
 ### Testing manually in Cursor
 
-The guard is best tested in a live Cursor session, but you can verify the scripts work locally:
-
 ```bash
-# Build first
 npm run build -w @planwise/context-kit
 
-# 1. Simulate a normal tool call (should return {})
+# Normal call → {}
 echo '{"hook_event_name":"preToolUse","conversation_id":"test","model":"claude-sonnet-4","tool_name":"Shell","tool_input":{"command":"ls"}}' \
   | node tools/context-kit/dist/guard.js
 
-# 2. Simulate repeated calls (run 5x — will warn at 3, block at 5)
-for i in $(seq 1 5); do
-  echo '{"hook_event_name":"preToolUse","conversation_id":"test-loop","model":"claude-sonnet-4","tool_name":"Shell","tool_input":{"command":"npm test"}}' \
+# Read-only 8x → warns but never blocks
+for i in $(seq 1 8); do
+  echo '{"hook_event_name":"preToolUse","conversation_id":"test-read","model":"claude-sonnet-4","tool_name":"Read","tool_input":{"path":"/src/main.ts"}}' \
     | node tools/context-kit/dist/guard.js
 done
 
-# 3. Simulate context warning (preCompact at 85%)
-echo '{"hook_event_name":"preCompact","conversation_id":"test","model":"claude-sonnet-4","context_usage_percent":85,"context_tokens":108800,"context_window_size":128000,"is_first_compaction":false}' \
-  | node tools/context-kit/dist/guard.js
+# Shell same error 5x → warns at 3, blocks at 5
+for i in $(seq 1 5); do
+  echo '{"hook_event_name":"preToolUse","conversation_id":"test-loop","model":"claude-sonnet-4","tool_name":"Shell","tool_input":{"command":"npm run broken"}}' \
+    | node tools/context-kit/dist/guard.js
+  echo '{"hook_event_name":"postToolUseFailure","conversation_id":"test-loop","model":"claude-sonnet-4","tool_name":"Shell","tool_input":{"command":"npm run broken"},"error_message":"script not found"}' \
+    | node tools/context-kit/dist/guard.js
+done
 
-# 4. Simulate shell failure (postToolUseFailure)
-echo '{"hook_event_name":"postToolUseFailure","conversation_id":"test","model":"claude-sonnet-4","tool_name":"Shell","error_message":"command not found"}' \
-  | node tools/context-kit/dist/guard.js
+# Shell changing output → never blocks (progress detected)
+for i in $(seq 1 6); do
+  echo '{"hook_event_name":"preToolUse","conversation_id":"test-progress","model":"claude-sonnet-4","tool_name":"Shell","tool_input":{"command":"npm test"}}' \
+    | node tools/context-kit/dist/guard.js
+  echo "{\"hook_event_name\":\"postToolUse\",\"conversation_id\":\"test-progress\",\"model\":\"claude-sonnet-4\",\"tool_name\":\"Shell\",\"tool_input\":{\"command\":\"npm test\"},\"tool_output\":\"Run $i: $RANDOM tests passed\"}" \
+    | node tools/context-kit/dist/guard.js
+done
 
-# 5. Reset test state
 rm -rf tools/context-kit/output/guard-state/
 ```
 
@@ -190,13 +220,13 @@ tools/context-kit/
 ├── src/
 │   ├── generate-map.ts       # ts-morph repo scanner
 │   ├── mcp-server.ts         # MCP stdio server
-│   ├── guard.ts              # Session guardrail (multi-event)
+│   ├── guard.ts              # Session guardrail (multi-event, outcome-aware)
 │   ├── token-hook.ts         # Token/telemetry logger
 │   ├── token-report.ts       # Usage report generator
 │   └── __tests__/
-│       ├── guard.spec.ts     # 24 tests
+│       ├── guard.spec.ts     # 53 tests
 │       └── token-hook.spec.ts # 5 tests
-├── guard-config.json         # Guardrail thresholds
+├── guard-config.json         # Guardrail thresholds + exempt tools
 ├── output/
 │   ├── repo-map.json         # (tracked) generated map
 │   ├── repo-map.md           # (tracked) generated map
