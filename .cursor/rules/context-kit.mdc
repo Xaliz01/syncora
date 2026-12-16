@@ -13,7 +13,9 @@ alwaysApply: true
 
 Run long commands (tests, build) with a blocking wait or the await tool, and read the result once. Never poll terminal output files while a command is still running. When it has finished, read the output once.
 
-Trust the bundle snippets. Do not re-read a file already included unless it was modified.
+Trust the bundle snippets and its symbol index. Do not re-read a file already included unless it was modified. Use the symbol index instead of Grep.
+
+Plan the change for each file, then apply it in one complete edit. Do not rewrite the same file in many small steps.
 
 Run only the tests of the workspaces or packages you changed. Do not run the whole repository suite.
 

@@ -540,6 +540,62 @@ describe("vertical slice", () => {
   });
 });
 
+describe("symbol index", () => {
+  it("lists exported functions, classes, methods, and types with file and line", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const { collectSymbolIndex, buildContextBundle } = require("../mcp-server");
+    const root = makeTestDir("ck-symbols-");
+    const rel = "domain/widgets/widgets.service.ts";
+    const body = [
+      "export interface Widget {",
+      "  id: string;",
+      "}",
+      "export class WidgetService {",
+      "  getWidget(id: string): Widget {",
+      "    return { id };",
+      "  }",
+      "}",
+      "export function createWidget(name: string): Widget {",
+      "  return { id: name };",
+      "}",
+      "export type WidgetId = string;",
+      "",
+    ].join("\n");
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), body);
+    const symbols = collectSymbolIndex(root, [rel]);
+    const names = symbols.map((symbol: { name: string }) => symbol.name);
+    expect(names).toEqual(
+      expect.arrayContaining(["Widget", "WidgetService", "getWidget", "createWidget", "WidgetId"]),
+    );
+    const method = symbols.find((symbol: { name: string }) => symbol.name === "getWidget");
+    expect(method.kind).toBe("method");
+    expect(method.line).toBe(5);
+    expect(method.file).toBe(rel);
+    expect(method.signature).toContain("getWidget");
+    const map = {
+      modules: [],
+      controllers: [],
+      providers: [{ name: "WidgetService", file: rel, kind: "service" }],
+      schemas: [],
+      sharedTypes: [{ name: "Widget", kind: "interface", file: rel, members: ["id"] }],
+    };
+    const bundle = buildContextBundle(map, root, {
+      task: "add a field to widgets",
+      maxFiles: 12,
+      tokenBudget: 7000,
+    });
+    expect(bundle.symbols.some((symbol: { name: string }) => symbol.name === "createWidget")).toBe(
+      true,
+    );
+    expect(bundle.instruction).toContain("symbol index");
+    expect(bundle.instruction).toContain("one complete edit");
+    expect(bundle.tokenEstimate).toBeLessThanOrEqual(7000);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
 describe("bundle limits and tool exclusion", () => {
   it("keeps the default of 12 files and ignores a higher maxFiles argument", () => {
     const { resolveBundleLimits } = require("../mcp-server");

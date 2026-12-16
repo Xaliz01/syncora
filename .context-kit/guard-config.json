@@ -59,7 +59,9 @@
   "explorationBudget": {
     "enabled": true,
     "warnAtReads": 30,
-    "warnRepeatedFileReads": 3
+    "warnRepeatedFileReads": 3,
+    "blockRepeatedFileReads": 3,
+    "warnAtGreps": 10
   },
   "terminalPolling": {
     "warnAfter": 10,

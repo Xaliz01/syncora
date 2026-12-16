@@ -79,6 +79,10 @@ export interface GuardConfig {
     enabled: boolean;
     warnAtReads: number;
     warnRepeatedFileReads: number;
+    /** Unchanged reads at or above this count are denied. Defaults to warnRepeatedFileReads. */
+    blockRepeatedFileReads?: number;
+    /** Warn once when Grep calls reach this count. Default 10. */
+    warnAtGreps?: number;
   };
   terminalPolling: {
     warnAfter: number;
@@ -104,7 +108,9 @@ export interface SessionState {
   bundleServed: boolean;
   bundleFiles: string[];
   filesRead: Record<string, number>;
+  fileReadAt: Record<string, string>;
   fileSignatures: Record<string, string>;
+  grepCount: number;
   terminalFinishedReads: Record<string, boolean>;
   warnedFlags: Record<string, boolean>;
   recentCalls: RecentCall[];
@@ -187,7 +193,13 @@ export function loadConfig(configPath?: string | null): GuardConfig {
     contextGrowth: { enabled: true, warnAtPercent: 75, blockAtPercent: 92, maxCompactions: 4 },
     largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
     sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
-    explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
+    explorationBudget: {
+      enabled: true,
+      warnAtReads: 30,
+      warnRepeatedFileReads: 3,
+      blockRepeatedFileReads: 3,
+      warnAtGreps: 10,
+    },
     terminalPolling: { warnAfter: 10, blockAfter: 15 },
     bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
   };
@@ -223,7 +235,9 @@ export function loadState(conversationId: string, projectRoot?: string): Session
         bundleServed: loaded.bundleServed || false,
         bundleFiles: loaded.bundleFiles || [],
         filesRead: loaded.filesRead || {},
+        fileReadAt: loaded.fileReadAt || {},
         fileSignatures: loaded.fileSignatures || {},
+        grepCount: loaded.grepCount || 0,
         terminalFinishedReads: loaded.terminalFinishedReads || {},
         warnedFlags: loaded.warnedFlags || {},
         recentCalls: loaded.recentCalls || [],
@@ -253,7 +267,9 @@ function freshState(conversationId: string): SessionState {
     bundleServed: false,
     bundleFiles: [],
     filesRead: {},
+    fileReadAt: {},
     fileSignatures: {},
+    grepCount: 0,
     terminalFinishedReads: {},
     warnedFlags: {},
     recentCalls: [],
@@ -787,7 +803,9 @@ export function noteFileModified(state: SessionState, filePath: string): void {
   if (!filePath || filePath.endsWith("/")) return;
   state.filesRead[filePath] = 0;
   state.fileSignatures = state.fileSignatures || {};
+  state.fileReadAt = state.fileReadAt || {};
   delete state.fileSignatures[filePath];
+  delete state.fileReadAt[filePath];
 }
 
 function fileSignature(filePath: string): string {
@@ -805,20 +823,29 @@ function noteUnchangedRead(
   filePath: string,
 ): GuardResult {
   state.fileSignatures = state.fileSignatures || {};
+  state.fileReadAt = state.fileReadAt || {};
   const signature = fileSignature(filePath);
   if (state.fileSignatures[filePath] && state.fileSignatures[filePath] !== signature) {
     state.filesRead[filePath] = 0;
+    delete state.fileReadAt[filePath];
   }
   state.fileSignatures[filePath] = signature;
-  state.filesRead[filePath] = (state.filesRead[filePath] || 0) + 1;
-  const readCount = state.filesRead[filePath];
-  if (readCount >= config.explorationBudget.warnRepeatedFileReads) {
-    return warnOnce(state, `unchanged-reread:${filePath}`, {
-      level: "warn",
+  const seen = state.filesRead[filePath] || 0;
+  const blockAt =
+    config.explorationBudget.blockRepeatedFileReads ??
+    config.explorationBudget.warnRepeatedFileReads ??
+    3;
+  if (seen + 1 >= blockAt) {
+    const when = state.fileReadAt[filePath] || "earlier in this conversation";
+    state.blocks.push(`unchanged-reread:${filePath}`);
+    return {
+      level: "block",
       detector: "exploration_budget",
-      message: `You have read ${filePath} ${readCount} times and it has not changed. Reuse the content you already have instead of reading it again.`,
-    });
+      message: `BLOCKED: ${filePath} was already read ${seen} times and has not changed since ${when}. Reuse the content you already have.`,
+    };
   }
+  state.filesRead[filePath] = seen + 1;
+  state.fileReadAt[filePath] = new Date().toISOString();
   return { level: "ok", detector: "exploration_budget", message: "" };
 }
 
@@ -839,6 +866,19 @@ export function checkExplorationBudget(
 
   if (isTerminalPollPath(filePath))
     return { level: "ok", detector: "exploration_budget", message: "" };
+
+  if (toolName === "grep") {
+    state.grepCount = (state.grepCount || 0) + 1;
+    const grepLimit = config.explorationBudget.warnAtGreps ?? 10;
+    if (state.grepCount >= grepLimit) {
+      state.readGrepCount++;
+      return warnOnce(state, "grep-budget", {
+        level: "warn",
+        detector: "exploration_budget",
+        message: `You have used Grep ${state.grepCount} times. Use the symbol index from the context bundle (file and line) instead of searching again.`,
+      });
+    }
+  }
 
   const isFileRead =
     (toolName === "read" || toolName === "read_file") &&

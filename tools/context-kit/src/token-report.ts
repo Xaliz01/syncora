@@ -185,6 +185,7 @@ interface ConvSummary {
   bundleFiles: Set<string>;
   readStreak: Record<string, number>;
   maxUnchangedReads: Record<string, number>;
+  writeCounts: Record<string, number>;
 }
 
 interface DaySummary {
@@ -408,6 +409,7 @@ export function summarize(records: AnyRecord[]): Summary {
         bundleFiles: new Set(),
         readStreak: {},
         maxUnchangedReads: {},
+        writeCounts: {},
       });
     }
     const ce = s.byConversation.get(conv)!;
@@ -428,6 +430,7 @@ export function summarize(records: AnyRecord[]): Summary {
       s.totalToolBreakdown[tn] = (s.totalToolBreakdown[tn] || 0) + 1;
       ce.toolBreakdown[tn] = (ce.toolBreakdown[tn] || 0) + 1;
       if (r.filePath && isWriteTool(tn)) {
+        ce.writeCounts[r.filePath] = (ce.writeCounts[r.filePath] || 0) + 1;
         ce.readStreak[r.filePath] = 0;
       }
       if (r.filePath && isReadTool(tn)) {
@@ -547,6 +550,16 @@ export function summarize(records: AnyRecord[]): Summary {
       s.warnings.push(
         `⚠ "${convId}" read mostly outside the bundle (${ce.readsInBundle} in / ${ce.readsOutBundle} out).`,
       );
+    }
+    const rewritten = Object.entries(ce.writeCounts)
+      .filter(([, count]) => count > 2)
+      .sort((a, b) => b[1] - a[1]);
+    if (rewritten.length > 0) {
+      const listed = rewritten
+        .slice(0, 5)
+        .map(([file, count]) => `${file.split("/").pop()}(${count}x)`)
+        .join(", ");
+      s.warnings.push(`⚠ "${convId}" rewrote files more than twice: ${listed}.`);
     }
   }
 

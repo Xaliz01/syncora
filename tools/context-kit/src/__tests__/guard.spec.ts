@@ -64,7 +64,13 @@ function freshConfig(): GuardConfig {
     contextGrowth: { enabled: true, warnAtPercent: 75, blockAtPercent: 92, maxCompactions: 4 },
     largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
     sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
-    explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
+    explorationBudget: {
+      enabled: true,
+      warnAtReads: 30,
+      warnRepeatedFileReads: 3,
+      blockRepeatedFileReads: 3,
+      warnAtGreps: 10,
+    },
     terminalPolling: { warnAfter: 10, blockAfter: 15 },
     bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
   };
@@ -80,7 +86,9 @@ function freshState(overrides?: Partial<SessionState>): SessionState {
     bundleServed: false,
     bundleFiles: [],
     filesRead: {},
+    fileReadAt: {},
     fileSignatures: {},
+    grepCount: 0,
     terminalFinishedReads: {},
     warnedFlags: {},
     recentCalls: [],
@@ -573,16 +581,12 @@ describe("handlePreToolUse", () => {
     });
     expect(r.permission).toBe("deny");
   });
-  it("never denies a Read tool", () => {
+  it("denies a Read only after the unchanged-file threshold", () => {
     const state = freshState();
-    for (let i = 0; i < 10; i++) {
-      expect(
-        handlePreToolUse(freshConfig(), state, {
-          tool_name: "Read",
-          tool_input: { path: "/same.ts" },
-        }).permission,
-      ).not.toBe("deny");
-    }
+    const input = { tool_name: "Read", tool_input: { path: "/same.ts" } };
+    expect(handlePreToolUse(freshConfig(), state, input).permission).not.toBe("deny");
+    expect(handlePreToolUse(freshConfig(), state, input).permission).not.toBe("deny");
+    expect(handlePreToolUse(freshConfig(), state, input).permission).toBe("deny");
   });
 });
 
@@ -1011,15 +1015,25 @@ describe("checkExplorationBudget", () => {
     expect(state.readGrepCount).toBe(1);
   });
 
-  it("warns on repeated file reads", () => {
+  it("blocks a repeated read of an unchanged file", () => {
     const cfg = freshConfig();
-    const state = freshState({ filesRead: { "/a.ts": 2 } });
+    const state = freshState({
+      filesRead: { "/a.ts": 2 },
+      fileReadAt: { "/a.ts": "2026-12-16T12:00:00.000Z" },
+    });
     const r = checkExplorationBudget(cfg, state, {
       tool_name: "Read",
       tool_input: { path: "/a.ts" },
     });
-    expect(r.level).toBe("warn");
+    expect(r.level).toBe("block");
     expect(r.message).toContain("/a.ts");
+    expect(r.message).toContain("was already read");
+    expect(r.message).toContain("2026-12-16T12:00:00.000Z");
+    const denied = handlePreToolUse(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: "/a.ts" },
+    });
+    expect(denied.permission).toBe("deny");
   });
 
   it("warns after warnAtReads when bundle was served", () => {
@@ -1039,19 +1053,19 @@ describe("checkExplorationBudget", () => {
     expect(state.readGrepCount).toBe(0);
   });
 
-  it("warns once per repeated file, not every time", () => {
+  it("blocks every further read until the file changes", () => {
     const cfg = freshConfig();
     const state = freshState({ filesRead: { "/a.ts": 2 } });
     const r1 = checkExplorationBudget(cfg, state, {
       tool_name: "Read",
       tool_input: { path: "/a.ts" },
     });
-    expect(r1.level).toBe("warn");
+    expect(r1.level).toBe("block");
     const r2 = checkExplorationBudget(cfg, state, {
       tool_name: "Read",
       tool_input: { path: "/a.ts" },
     });
-    expect(r2.level).toBe("ok");
+    expect(r2.level).toBe("block");
   });
 
   it("excludes directory paths from re-read tracking", () => {
@@ -1062,7 +1076,7 @@ describe("checkExplorationBudget", () => {
     expect(state.filesRead["/project/"]).toBeUndefined();
   });
 
-  it("warns once on the third unchanged read, including a bundle file", () => {
+  it("blocks the third unchanged read, including a bundle file", () => {
     const cfg = freshConfig();
     const state = freshState({
       bundleServed: true,
@@ -1074,11 +1088,24 @@ describe("checkExplorationBudget", () => {
     };
     expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
     expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
+    const blocked = checkExplorationBudget(cfg, state, input);
+    expect(blocked.level).toBe("block");
+    expect(blocked.message).toContain("has not changed");
+    expect(blocked.message).toMatch(/\d{4}-\d{2}-\d{2}T/);
+    expect(checkExplorationBudget(cfg, state, input).level).toBe("block");
+    expect(state.readGrepCount).toBe(0);
+  });
+
+  it("warns once when Grep passes the configured count", () => {
+    const cfg = freshConfig();
+    cfg.explorationBudget.warnAtGreps = 2;
+    const state = freshState({ bundleServed: true });
+    const input = { tool_name: "Grep", tool_input: { pattern: "Widget" } };
+    expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
     const warned = checkExplorationBudget(cfg, state, input);
     expect(warned.level).toBe("warn");
-    expect(warned.message).toContain("has not changed");
+    expect(warned.message).toContain("symbol index");
     expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
-    expect(state.readGrepCount).toBe(0);
   });
 
   it("allows a re-read after the file is written", () => {

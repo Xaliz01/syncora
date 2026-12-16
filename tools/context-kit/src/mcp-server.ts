@@ -695,6 +695,7 @@ function bundleInstruction(
   files: string[],
   withContent: string[],
   pathOnly: string[],
+  symbolCount = 0,
 ): string {
   const lines = [
     `CONTEXT BUNDLE for task: "${task}"`,
@@ -706,13 +707,100 @@ function bundleInstruction(
   if (pathOnly.length > 0) {
     lines.push(`May also be relevant (paths only, no content): ${pathOnly.join(", ")}.`);
   }
+  if (symbolCount > 0) {
+    lines.push(
+      "The symbol index lists exported functions, classes, methods, and types with file:line. Use it instead of Grep.",
+    );
+  }
   lines.push(
     "Trust the included content. Do not re-read a file already included unless it was modified.",
+  );
+  lines.push(
+    "Plan each file's change, then apply it in one complete edit. Do not rewrite the same file in many small steps.",
   );
   lines.push(
     "You may Read a file outside this bundle only when you need a specific symbol that is not here.",
   );
   return lines.join("\n");
+}
+
+export interface IndexedSymbol {
+  file: string;
+  line: number;
+  kind: string;
+  name: string;
+  signature: string;
+}
+
+function compactSignature(line: string): string {
+  return line
+    .replace(/\s+/g, " ")
+    .replace(/[{;]\s*$/, "")
+    .trim()
+    .slice(0, 120);
+}
+
+/** Exported symbols and class methods in the bundle files, one compact line each. */
+export function collectSymbolIndex(root: string, files: string[], limit = 60): IndexedSymbol[] {
+  const found: IndexedSymbol[] = [];
+  const skipMethod = new Set(["if", "for", "while", "switch", "catch", "function"]);
+  for (const file of files) {
+    if (found.length >= limit) break;
+    let source = "";
+    try {
+      source = fs.readFileSync(path.join(root, file), "utf-8");
+    } catch {
+      continue;
+    }
+    const lines = source.split("\n");
+    let depth = 0;
+    let classCloseAt = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      const trimmed = raw.trim();
+      const comment =
+        trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*");
+      if (!comment) {
+        if (classCloseAt >= 0 && depth <= classCloseAt) classCloseAt = -1;
+        if (classCloseAt < 0) {
+          const exp = trimmed.match(
+            /^export\s+(?:declare\s+)?(?:default\s+)?(?:abstract\s+)?(?:async\s+)?(function|class|interface|type|enum)\s+(\w+)/,
+          );
+          if (exp && found.length < limit) {
+            found.push({
+              file,
+              line: i + 1,
+              kind: exp[1],
+              name: exp[2],
+              signature: compactSignature(trimmed),
+            });
+            if (exp[1] === "class") classCloseAt = depth;
+          }
+        } else if (depth === classCloseAt + 1 && found.length < limit) {
+          const method = trimmed.match(
+            /^(?:public\s+|static\s+|async\s+|readonly\s+|override\s+|abstract\s+|get\s+|set\s+)*(\w+)\s*(?:<[^>]*>)?\s*\(/,
+          );
+          if (
+            method &&
+            !trimmed.startsWith("private") &&
+            !trimmed.startsWith("protected") &&
+            !trimmed.startsWith("#") &&
+            !skipMethod.has(method[1])
+          ) {
+            found.push({
+              file,
+              line: i + 1,
+              kind: "method",
+              name: method[1],
+              signature: compactSignature(trimmed),
+            });
+          }
+        }
+      }
+      depth += (raw.match(/\{/g) || []).length - (raw.match(/\}/g) || []).length;
+    }
+  }
+  return found;
 }
 
 function metadataTokens(slices: FileSlice[]): number {
@@ -978,19 +1066,31 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
         maxFiles,
       };
       const coreKept = kept.filter((s) => s.score >= CORE_FILE_SCORE).map((s) => s.file);
+      bundle.symbols = collectSymbolIndex(root, bundle.files);
       bundle.instruction = bundleInstruction(
         args.task,
         bundle.files,
         coreKept,
         bundle.alsoRelevant,
+        bundle.symbols.length,
       );
       attachCoreSnippets(bundle, coreKept, tokenBudget, (file) => readFileFull(file, root));
       const refreshInstruction = () => {
         const withContent = Object.keys(bundle.snippets);
         const pathOnly = bundle.files.filter((f: string) => !bundle.snippets[f]);
-        bundle.instruction = bundleInstruction(args.task, bundle.files, withContent, pathOnly);
+        bundle.instruction = bundleInstruction(
+          args.task,
+          bundle.files,
+          withContent,
+          pathOnly,
+          (bundle.symbols || []).length,
+        );
       };
       refreshInstruction();
+      while (bundle.symbols.length > 0 && estimateTokens(JSON.stringify(bundle)) > tokenBudget) {
+        bundle.symbols.pop();
+        refreshInstruction();
+      }
       while (
         Object.keys(bundle.snippets).length > 0 &&
         estimateTokens(JSON.stringify(bundle)) > tokenBudget

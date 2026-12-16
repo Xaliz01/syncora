@@ -234,6 +234,7 @@ describe("init", () => {
     expect(content).toContain("await tool");
     expect(content).toContain("Never poll terminal output files");
     expect(content).toContain("unless it was modified");
+    expect(content).toContain("one complete edit");
     expect(content).toContain("workspaces or packages you changed");
   });
 

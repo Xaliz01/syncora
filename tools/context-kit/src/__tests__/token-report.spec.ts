@@ -166,4 +166,20 @@ describe("MCP report dedupe and attribution", () => {
     ]);
     expect(summary.warnings.some((warning) => warning.includes("re-read unchanged"))).toBe(false);
   });
+
+  it("flags a file written more than twice", () => {
+    const writes = [0, 1, 2].map((index) => ({
+      timestamp: `2026-12-16T10:02:0${index}.000Z`,
+      event: "postToolUse",
+      conversationId: "c1",
+      toolName: "StrReplace",
+      filePath: "domain/widgets/widgets.service.ts",
+    }));
+    const flagged = summarize(writes);
+    expect(
+      flagged.warnings.some((warning) => warning.includes("rewrote files more than twice")),
+    ).toBe(true);
+    const twice = summarize(writes.slice(0, 2));
+    expect(twice.warnings.some((warning) => warning.includes("rewrote files"))).toBe(false);
+  });
 });
