@@ -72,6 +72,14 @@ export interface GuardConfig {
     warnAtToolCalls: number;
     blockAtToolCalls: number;
   };
+  explorationBudget: {
+    enabled: boolean;
+    warnAtReads: number;
+    warnRepeatedFileReads: number;
+  };
+  bundleFirst: {
+    enabled: boolean;
+  };
 }
 
 export interface RecentCall {
@@ -83,6 +91,9 @@ export interface SessionState {
   conversationId: string;
   startedAt: string;
   toolCallCount: number;
+  readGrepCount: number;
+  bundleServed: boolean;
+  filesRead: Record<string, number>;
   recentCalls: RecentCall[];
   pendingToolUseIds: Record<string, string>;
   shellFailureCount: number;
@@ -162,7 +173,9 @@ export function loadConfig(configPath?: string | null): GuardConfig {
     repeatedShellFailures: { enabled: true, warnAfter: 3, blockAfter: 6 },
     contextGrowth: { enabled: true, warnAtPercent: 75, blockAtPercent: 92, maxCompactions: 4 },
     largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
-    sessionBudget: { enabled: true, warnAtToolCalls: 80, blockAtToolCalls: 150 },
+    sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
+    explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
+    bundleFirst: { enabled: true },
   };
   if (!configPath || !fs.existsSync(configPath)) return defaults;
 
@@ -191,6 +204,9 @@ export function loadState(conversationId: string, projectRoot?: string): Session
         conversationId,
         startedAt: loaded.startedAt || new Date().toISOString(),
         toolCallCount: loaded.toolCallCount || 0,
+        readGrepCount: loaded.readGrepCount || 0,
+        bundleServed: loaded.bundleServed || false,
+        filesRead: loaded.filesRead || {},
         recentCalls: loaded.recentCalls || [],
         pendingToolUseIds: loaded.pendingToolUseIds || {},
         shellFailureCount: loaded.shellFailureCount || 0,
@@ -213,6 +229,9 @@ function freshState(conversationId: string): SessionState {
     conversationId,
     startedAt: new Date().toISOString(),
     toolCallCount: 0,
+    readGrepCount: 0,
+    bundleServed: false,
+    filesRead: {},
     recentCalls: [],
     pendingToolUseIds: {},
     shellFailureCount: 0,
@@ -534,6 +553,86 @@ export function checkSessionBudget(config: GuardConfig, state: SessionState): Gu
   return { level: "ok", detector: "session_budget", message: "" };
 }
 
+const READ_GREP_TOOLS = new Set([
+  "read",
+  "read_file",
+  "grep",
+  "glob",
+  "codebase_search",
+  "file_search",
+  "search_files",
+]);
+
+export function checkBundleFirst(
+  config: GuardConfig,
+  state: SessionState,
+  input: Record<string, unknown>,
+): GuardResult {
+  if (!config.bundleFirst?.enabled) return { level: "ok", detector: "bundle_first", message: "" };
+
+  const toolName = ((input.tool_name as string) || "").toLowerCase();
+  const isMcpBundle = toolName.includes("build_context_bundle") || toolName.includes("context-kit");
+  if (isMcpBundle) {
+    state.bundleServed = true;
+    return { level: "ok", detector: "bundle_first", message: "" };
+  }
+
+  if (state.bundleServed) return { level: "ok", detector: "bundle_first", message: "" };
+
+  if (READ_GREP_TOOLS.has(toolName) && state.readGrepCount < 2) {
+    return { level: "ok", detector: "bundle_first", message: "" };
+  }
+
+  if (READ_GREP_TOOLS.has(toolName)) {
+    return {
+      level: "warn",
+      detector: "bundle_first",
+      message:
+        "You are exploring files without a context bundle. Call the build_context_bundle MCP tool first with your task description to get the minimal set of relevant files. This saves tokens and avoids reading unrelated code.",
+    };
+  }
+
+  return { level: "ok", detector: "bundle_first", message: "" };
+}
+
+export function checkExplorationBudget(
+  config: GuardConfig,
+  state: SessionState,
+  input: Record<string, unknown>,
+): GuardResult {
+  if (!config.explorationBudget?.enabled)
+    return { level: "ok", detector: "exploration_budget", message: "" };
+
+  const toolName = ((input.tool_name as string) || "").toLowerCase();
+  if (!READ_GREP_TOOLS.has(toolName))
+    return { level: "ok", detector: "exploration_budget", message: "" };
+
+  state.readGrepCount++;
+
+  const ti = input.tool_input as Record<string, unknown> | undefined;
+  const filePath = (ti?.path as string) || (ti?.file_path as string) || "";
+  if (filePath) {
+    state.filesRead[filePath] = (state.filesRead[filePath] || 0) + 1;
+    if (state.filesRead[filePath] >= config.explorationBudget.warnRepeatedFileReads) {
+      return {
+        level: "warn",
+        detector: "exploration_budget",
+        message: `You have read ${filePath} ${state.filesRead[filePath]} times. Avoid re-reading the same file — keep the content from your first read.`,
+      };
+    }
+  }
+
+  if (state.bundleServed && state.readGrepCount >= config.explorationBudget.warnAtReads) {
+    return {
+      level: "warn",
+      detector: "exploration_budget",
+      message: `${state.readGrepCount} Read/Grep calls after receiving a context bundle. You may be exploring beyond the bundle scope. Focus on the files identified by the bundle.`,
+    };
+  }
+
+  return { level: "ok", detector: "exploration_budget", message: "" };
+}
+
 export function checkShellFailure(
   config: GuardConfig,
   state: SessionState,
@@ -666,6 +765,8 @@ export function handlePreToolUse(
   projectRoot?: string,
 ): Record<string, unknown> {
   const results: GuardResult[] = [];
+  results.push(checkBundleFirst(config, state, input));
+  results.push(checkExplorationBudget(config, state, input));
   results.push(checkRepeatedToolCalls(config, state, input));
   results.push(checkSessionBudget(config, state));
 

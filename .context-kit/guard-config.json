@@ -53,7 +53,15 @@
   },
   "sessionBudget": {
     "enabled": true,
-    "warnAtToolCalls": 80,
-    "blockAtToolCalls": 150
+    "warnAtToolCalls": 120,
+    "blockAtToolCalls": 250
+  },
+  "explorationBudget": {
+    "enabled": true,
+    "warnAtReads": 30,
+    "warnRepeatedFileReads": 3
+  },
+  "bundleFirst": {
+    "enabled": true
   }
 }

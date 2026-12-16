@@ -1,41 +1,21 @@
-# Context Kit — service sheet (always-on)
+# Context Kit — mandatory workflow (always-on)
+
+## BEFORE any code change
+
+1. **Call `build_context_bundle`** (MCP tool, server `context-kit`) with your task description and `projectRoot` = the workspace absolute path. This returns the minimal set of files you need.
+2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.
+3. If a specific symbol is missing from the bundle, use `get_schema`, `get_module`, `get_route`, `get_dto`, or `get_provider` to find it. Only then use Grep for a targeted search.
+
+Skipping the bundle wastes thousands of tokens reading irrelevant files. The guard will warn you.
 
 ## Repo layout
 
-Monorepo (npm workspaces). Three workspace roots:
+Monorepo (npm workspaces): `services/api` (NestJS 11 hexagonal, Mongo), `packages/shared` (types, DTOs), `apps/frontend` (Next.js 15 PWA).
 
-| Workspace | Purpose |
-|-----------|---------|
-| `services/api` | NestJS 11 hexagonal API (Mongo, Mongoose 8). Three process roles: `api`, `worker`, `notifications`. |
-| `packages/shared` | Shared types, DTOs, pagination, auth, permissions, org-scope helpers. Used by both API and frontend. |
-| `packages/telemetry` | OpenTelemetry wrappers. |
-| `apps/frontend` | Next.js 15 PWA (React 19, Tailwind, shadcn/ui). |
+## API architecture
 
-## API architecture (services/api)
-
-Hexagonal: `presentation/http/` → `domain/ports/` (abstract) → `domain/` (services) → `persistence/` (Mongoose schemas).
-
-- **Modules**: `src/modules/*.module.ts` — one per bounded context.
-- **Controllers**: `src/presentation/http/*.controller.ts` — NestJS HTTP, guards, permissions.
-- **Ports**: `src/domain/ports/*.service.port.ts` — abstract service contracts.
-- **Services**: `src/domain/**/*.service.ts` — business logic.
-- **Mappers**: `src/domain/**/mappers/*.mapper.ts` — pure functions `(doc) => response`.
-- **Schemas**: `src/persistence/**/*.schema.ts` — Mongoose `@Schema()` / `@Prop()`.
-
-Key conventions: org-scoped multi-tenant (`organizationId`), soft-delete (`deletedAt`), `limit/offset` pagination, permission guards (`@RequirePermissions`).
-
-## Before broad file searches
-
-Use the **context-kit MCP tools** (`context-kit` in `.cursor/mcp.json`). **Always pass `projectRoot`** as the absolute path of the workspace you are working in:
-- `list_modules` / `get_module` — module structure
-- `list_routes` / `get_route` — HTTP endpoints with permissions
-- `get_schema` — Mongoose entity fields
-- `get_dto` — shared types from `@planwise/shared`
-- `get_provider` — services, ports, mappers
-- `build_context_bundle` — minimal file set + token estimate for a task
-
-Regenerate the map after structural changes: `npx @planwise/context-kit generate-map`.
+`presentation/http/*.controller.ts` → `domain/ports/*.service.port.ts` → `domain/**/*.service.ts` → `persistence/**/*.schema.ts`. Mappers in `domain/**/mappers/`. Multi-tenant via `organizationId`, soft-delete, limit/offset pagination, `@RequirePermissions` guards.
 
 ## Decisions
 
-Architectural decisions are logged in `docs/decisions/` (ADR format). Check before proposing alternatives to existing patterns.
+Check `docs/decisions/` (ADR format) before proposing alternatives to existing patterns.

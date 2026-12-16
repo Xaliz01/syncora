@@ -22,6 +22,8 @@ import {
   unwrapShellToolOutput,
   extractOutput,
   resolveProjectFromHookPayload,
+  checkBundleFirst,
+  checkExplorationBudget,
 } from "../guard";
 import * as fs from "fs";
 import * as path from "path";
@@ -55,7 +57,9 @@ function freshConfig(): GuardConfig {
     repeatedShellFailures: { enabled: true, warnAfter: 3, blockAfter: 6 },
     contextGrowth: { enabled: true, warnAtPercent: 75, blockAtPercent: 92, maxCompactions: 4 },
     largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
-    sessionBudget: { enabled: true, warnAtToolCalls: 80, blockAtToolCalls: 150 },
+    sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
+    explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
+    bundleFirst: { enabled: true },
   };
 }
 
@@ -64,6 +68,9 @@ function freshState(overrides?: Partial<SessionState>): SessionState {
     conversationId: "test-conv-001",
     startedAt: new Date().toISOString(),
     toolCallCount: 0,
+    readGrepCount: 0,
+    bundleServed: false,
+    filesRead: {},
     recentCalls: [],
     pendingToolUseIds: {},
     shellFailureCount: 0,
@@ -423,10 +430,12 @@ describe("checkSessionBudget", () => {
     expect(checkSessionBudget(freshConfig(), freshState()).level).toBe("ok");
   });
   it("warns at threshold", () => {
-    expect(checkSessionBudget(freshConfig(), freshState({ toolCallCount: 79 })).level).toBe("warn");
+    expect(checkSessionBudget(freshConfig(), freshState({ toolCallCount: 119 })).level).toBe(
+      "warn",
+    );
   });
   it("blocks at threshold", () => {
-    expect(checkSessionBudget(freshConfig(), freshState({ toolCallCount: 149 })).level).toBe(
+    expect(checkSessionBudget(freshConfig(), freshState({ toolCallCount: 249 })).level).toBe(
       "block",
     );
   });
@@ -495,7 +504,7 @@ describe("handlePreToolUse", () => {
     expect(r.permission).toBeUndefined();
   });
   it("denies when budget exceeded", () => {
-    const r = handlePreToolUse(freshConfig(), freshState({ toolCallCount: 149 }), {
+    const r = handlePreToolUse(freshConfig(), freshState({ toolCallCount: 249 }), {
       tool_name: "Shell",
       tool_input: { command: "npm test" },
       conversation_id: "t",
@@ -816,5 +825,78 @@ describe("project resolution: multi-project concurrency", () => {
     s1.toolCallCount = 42;
     s2.toolCallCount = 7;
     expect(s1.toolCallCount).not.toBe(s2.toolCallCount);
+  });
+});
+
+describe("checkBundleFirst", () => {
+  it("returns ok when bundle has been served", () => {
+    const cfg = freshConfig();
+    const state = freshState({ bundleServed: true });
+    expect(checkBundleFirst(cfg, state, { tool_name: "Read" }).level).toBe("ok");
+  });
+
+  it("allows first few reads without a bundle", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    expect(checkBundleFirst(cfg, state, { tool_name: "Read" }).level).toBe("ok");
+  });
+
+  it("warns on Read after several reads without a bundle", () => {
+    const cfg = freshConfig();
+    const state = freshState({ readGrepCount: 3 });
+    const r = checkBundleFirst(cfg, state, { tool_name: "Read" });
+    expect(r.level).toBe("warn");
+    expect(r.message).toContain("build_context_bundle");
+  });
+
+  it("marks bundleServed when MCP bundle tool is called", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    checkBundleFirst(cfg, state, { tool_name: "MCP:build_context_bundle" });
+    expect(state.bundleServed).toBe(true);
+  });
+
+  it("does not warn on Shell or Write even without bundle", () => {
+    const cfg = freshConfig();
+    const state = freshState({ readGrepCount: 10 });
+    expect(checkBundleFirst(cfg, state, { tool_name: "Shell" }).level).toBe("ok");
+    expect(checkBundleFirst(cfg, state, { tool_name: "Write" }).level).toBe("ok");
+  });
+});
+
+describe("checkExplorationBudget", () => {
+  it("tracks read/grep count", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    checkExplorationBudget(cfg, state, { tool_name: "Read", tool_input: { path: "/a.ts" } });
+    expect(state.readGrepCount).toBe(1);
+  });
+
+  it("warns on repeated file reads", () => {
+    const cfg = freshConfig();
+    const state = freshState({ filesRead: { "/a.ts": 2 } });
+    const r = checkExplorationBudget(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: "/a.ts" },
+    });
+    expect(r.level).toBe("warn");
+    expect(r.message).toContain("/a.ts");
+  });
+
+  it("warns after warnAtReads when bundle was served", () => {
+    const cfg = freshConfig();
+    const state = freshState({ bundleServed: true, readGrepCount: 30 });
+    const r = checkExplorationBudget(cfg, state, {
+      tool_name: "Grep",
+      tool_input: { pattern: "x" },
+    });
+    expect(r.level).toBe("warn");
+  });
+
+  it("does not count Shell calls", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    checkExplorationBudget(cfg, state, { tool_name: "Shell", tool_input: { command: "ls" } });
+    expect(state.readGrepCount).toBe(0);
   });
 });

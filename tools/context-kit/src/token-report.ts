@@ -43,6 +43,8 @@ interface AnyRecord {
   guardEvent?: string;
   guardLevel?: string;
   guardDetector?: string;
+  filePath?: string | null;
+  mcpServerName?: string | null;
 }
 
 function parseJsonl(filePath: string): AnyRecord[] {
@@ -166,6 +168,9 @@ interface ConvSummary {
   guardBlocks: number;
   inputTokens: number;
   outputTokens: number;
+  toolBreakdown: Record<string, number>;
+  fileReadCounts: Record<string, number>;
+  bundleUsed: boolean;
 }
 
 interface DaySummary {
@@ -182,6 +187,7 @@ interface Summary {
   totalCompactions: number;
   totalGuardWarns: number;
   totalGuardBlocks: number;
+  totalToolBreakdown: Record<string, number>;
   byConversation: Map<string, ConvSummary>;
   byDay: Map<string, DaySummary>;
   warnings: string[];
@@ -194,6 +200,7 @@ function summarize(records: AnyRecord[]): Summary {
     totalCompactions: 0,
     totalGuardWarns: 0,
     totalGuardBlocks: 0,
+    totalToolBreakdown: {},
     byConversation: new Map(),
     byDay: new Map(),
     warnings: [],
@@ -216,6 +223,9 @@ function summarize(records: AnyRecord[]): Summary {
         guardBlocks: 0,
         inputTokens: 0,
         outputTokens: 0,
+        toolBreakdown: {},
+        fileReadCounts: {},
+        bundleUsed: false,
       });
     }
     const ce = s.byConversation.get(conv)!;
@@ -224,13 +234,7 @@ function summarize(records: AnyRecord[]): Summary {
 
     const day = r.timestamp?.slice(0, 10) || "unknown";
     if (!s.byDay.has(day))
-      s.byDay.set(day, {
-        events: 0,
-        toolCalls: 0,
-        compactions: 0,
-        guardWarns: 0,
-        guardBlocks: 0,
-      });
+      s.byDay.set(day, { events: 0, toolCalls: 0, compactions: 0, guardWarns: 0, guardBlocks: 0 });
     const de = s.byDay.get(day)!;
     de.events++;
 
@@ -238,6 +242,12 @@ function summarize(records: AnyRecord[]): Summary {
       s.totalToolCalls++;
       ce.toolCalls++;
       de.toolCalls++;
+      const tn = r.toolName || "unknown";
+      s.totalToolBreakdown[tn] = (s.totalToolBreakdown[tn] || 0) + 1;
+      ce.toolBreakdown[tn] = (ce.toolBreakdown[tn] || 0) + 1;
+      if (r.filePath) ce.fileReadCounts[r.filePath] = (ce.fileReadCounts[r.filePath] || 0) + 1;
+      if (r.mcpServerName?.includes("context-kit") || tn.includes("build_context_bundle"))
+        ce.bundleUsed = true;
     }
 
     if (event === "preCompact") {
@@ -271,20 +281,14 @@ function summarize(records: AnyRecord[]): Summary {
   }
 
   for (const [convId, ce] of s.byConversation) {
-    if (ce.compactions >= 5)
-      s.warnings.push(
-        `⚠ Conversation "${convId}" had ${ce.compactions} compactions — context is filling up fast.`,
-      );
+    if (ce.compactions >= 5) s.warnings.push(`⚠ "${convId}" had ${ce.compactions} compactions.`);
     if (ce.maxContextPercent >= 90)
-      s.warnings.push(`⚠ Conversation "${convId}" reached ${ce.maxContextPercent}% context usage.`);
-    if (ce.toolCalls > 100)
-      s.warnings.push(
-        `⚠ Conversation "${convId}" made ${ce.toolCalls} tool calls — may be looping.`,
-      );
+      s.warnings.push(`⚠ "${convId}" reached ${ce.maxContextPercent}% context.`);
+    if (ce.toolCalls > 150) s.warnings.push(`⚠ "${convId}" made ${ce.toolCalls} tool calls.`);
     if (ce.guardBlocks > 0)
-      s.warnings.push(
-        `⚠ Conversation "${convId}" was blocked ${ce.guardBlocks} time(s) by the guard.`,
-      );
+      s.warnings.push(`⚠ "${convId}" was blocked ${ce.guardBlocks}x by guard.`);
+    if (!ce.bundleUsed && ce.toolCalls > 10)
+      s.warnings.push(`⚠ "${convId}" did NOT use build_context_bundle.`);
   }
 
   return s;
@@ -305,26 +309,37 @@ function printReport(s: Summary) {
   console.log(`Guard warnings:     ${fmt(s.totalGuardWarns)}`);
   console.log(`Guard blocks:       ${fmt(s.totalGuardBlocks)}`);
 
+  if (Object.keys(s.totalToolBreakdown).length > 0) {
+    console.log("\n── Tool Breakdown ──\n");
+    const sorted = Object.entries(s.totalToolBreakdown).sort((a, b) => b[1] - a[1]);
+    for (const [tool, count] of sorted) console.log(`  ${tool.padEnd(25)} ${fmt(count)}`);
+  }
+
   console.log("\n── Per Conversation ──\n");
-  console.log(
-    "  Conversation            Events  Tools  Compacts  MaxCtx%  Status     Guards  Models",
-  );
-  console.log(
-    "  ──────────────────────────────────────────────────────────────────────────────────────",
-  );
   for (const [convId, ce] of s.byConversation) {
-    const id = convId.length > 20 ? convId.slice(0, 17) + "…" : convId.padEnd(20);
+    const id = convId.length > 30 ? convId.slice(0, 27) + "…" : convId;
     const guards =
       ce.guardWarns + ce.guardBlocks > 0 ? `${ce.guardWarns}w/${ce.guardBlocks}b` : "-";
+    const bundle = ce.bundleUsed ? "YES" : "NO";
+    console.log(`  ${id}`);
     console.log(
-      `  ${id}  ${String(ce.events).padStart(6)}  ${String(ce.toolCalls).padStart(5)}  ${String(ce.compactions).padStart(8)}  ${String(
-        ce.maxContextPercent || "-",
-      )
-        .toString()
-        .padStart(
-          7,
-        )}  ${(ce.status || "-").padEnd(9)}  ${guards.padStart(6)}  ${Array.from(ce.models).join(", ")}`,
+      `    Tools: ${ce.toolCalls}  Compacts: ${ce.compactions}  MaxCtx: ${ce.maxContextPercent || "-"}%  Guards: ${guards}  Bundle: ${bundle}  Status: ${ce.status || "-"}`,
     );
+    if (Object.keys(ce.toolBreakdown).length > 0) {
+      const tb = Object.entries(ce.toolBreakdown)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8);
+      console.log(`    Tools: ${tb.map(([t, c]) => `${t}:${c}`).join("  ")}`);
+    }
+    const reReads = Object.entries(ce.fileReadCounts)
+      .filter(([, c]) => c >= 2)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5);
+    if (reReads.length > 0) {
+      console.log(
+        `    Re-read files: ${reReads.map(([f, c]) => `${f.split("/").pop()}(${c}x)`).join("  ")}`,
+      );
+    }
   }
 
   console.log("\n── Per Day ──\n");
@@ -344,7 +359,6 @@ function printReport(s: Summary) {
   } else {
     console.log("\n  ✓ No waste flags detected.");
   }
-
   console.log("");
 }
 
@@ -386,4 +400,4 @@ export function runTokenReport(rootArg?: string): void {
   printReport(summary);
 }
 
-runTokenReport();
+if (require.main === module) runTokenReport();

@@ -29,6 +29,8 @@ export interface TokenRecord {
   toolDuration: number | null;
   messageCount: number | null;
   loopCount: number | null;
+  filePath: string | null;
+  mcpServerName: string | null;
 }
 
 function readStdin(): Promise<string> {
@@ -39,6 +41,16 @@ function readStdin(): Promise<string> {
     process.stdin.on("end", () => resolve(chunks.join("")));
     process.stdin.resume();
   });
+}
+
+function extractFilePath(input: Record<string, unknown>): string | null {
+  const ti = input.tool_input as Record<string, unknown> | undefined;
+  if (ti) {
+    if (typeof ti.path === "string") return ti.path;
+    if (typeof ti.file_path === "string") return ti.file_path;
+  }
+  if (typeof input.file_path === "string") return input.file_path;
+  return null;
 }
 
 export function buildRecord(input: Record<string, unknown>): TokenRecord {
@@ -57,6 +69,8 @@ export function buildRecord(input: Record<string, unknown>): TokenRecord {
     toolDuration: typeof input.duration === "number" ? input.duration : null,
     messageCount: typeof input.message_count === "number" ? input.message_count : null,
     loopCount: typeof input.loop_count === "number" ? input.loop_count : null,
+    filePath: extractFilePath(input),
+    mcpServerName: typeof input.mcp_server_name === "string" ? input.mcp_server_name : null,
   };
 }
 

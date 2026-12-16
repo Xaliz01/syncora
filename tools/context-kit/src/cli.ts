@@ -107,7 +107,9 @@ const DEFAULT_GUARD_CONFIG = {
   repeatedShellFailures: { enabled: true, warnAfter: 3, blockAfter: 6 },
   contextGrowth: { enabled: true, warnAtPercent: 75, blockAtPercent: 92, maxCompactions: 4 },
   largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
-  sessionBudget: { enabled: true, warnAtToolCalls: 80, blockAtToolCalls: 150 },
+  sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
+  explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
+  bundleFirst: { enabled: true },
 };
 
 function mcpJsonPatch(): Record<string, unknown> {
