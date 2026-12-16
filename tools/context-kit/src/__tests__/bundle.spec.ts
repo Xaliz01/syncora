@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 import { extractKeywords } from "../mcp-server";
+import { makeTestDir } from "./tmp-dir";
 
 describe("extractKeywords", () => {
   it("strips French elision (l', d', qu')", () => {
@@ -283,10 +284,9 @@ describe("bundle file cap", () => {
 
   it("caps a built bundle and does not snippet path-only files", () => {
     const fs = require("fs");
-    const os = require("os");
     const path = require("path");
     const { buildContextBundle } = require("../mcp-server");
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ck-bundle-"));
+    const root = makeTestDir("ck-bundle-");
     const schemaRel = "persistence/cases/case.schema.ts";
     const schemaBody = "export class CaseDocument { title: string }\n";
     fs.mkdirSync(path.dirname(path.join(root, schemaRel)), { recursive: true });
@@ -347,11 +347,10 @@ describe("bundle file cap", () => {
 
   it("writes a trace event for every MCP tool", () => {
     const fs = require("fs");
-    const os = require("os");
     const path = require("path");
     const { traceMcpTool } = require("../mcp-server");
     const { tokenUsagePath } = require("../project");
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ck-trace-"));
+    const root = makeTestDir("ck-trace-");
     traceMcpTool(root, "get_schema", { name: "Case" }, { name: "Case" });
     traceMcpTool(root, "get_dto", { name: "CaseStatus" }, { name: "CaseStatus" });
     traceMcpTool(
@@ -395,9 +394,8 @@ describe("vertical slice", () => {
 
   function fixture(): { root: string; map: any } {
     const fs = require("fs");
-    const os = require("os");
     const path = require("path");
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ck-slice-"));
+    const root = makeTestDir("ck-slice-");
     const files: Record<string, string> = {
       "persistence/widgets/widget.schema.ts": "export class WidgetDocument {}\n",
       "domain/widgets/widgets.service.ts": [
@@ -537,6 +535,57 @@ describe("vertical slice", () => {
     const missing = targets.filter((file) => !result.files.includes(file));
     expect(missing).toEqual([]);
     expect(result.files.length).toBeLessThanOrEqual(12);
+    expect(result.files.some((file: string) => file.startsWith("tools/context-kit/"))).toBe(false);
     expect(result.tokenEstimate).toBeLessThanOrEqual(7000);
+  });
+});
+
+describe("bundle limits and tool exclusion", () => {
+  it("keeps the default of 12 files and ignores a higher maxFiles argument", () => {
+    const { resolveBundleLimits } = require("../mcp-server");
+    const root = makeTestDir("ck-cap-");
+    expect(resolveBundleLimits(root, {}).maxFiles).toBe(12);
+    expect(resolveBundleLimits(root, { maxFiles: 15 }).maxFiles).toBe(12);
+    expect(resolveBundleLimits(root, { maxFiles: 4 }).maxFiles).toBe(4);
+    require("fs").rmSync(root, { recursive: true, force: true });
+  });
+
+  it("leaves this tool's own package out of an unrelated bundle", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const { buildContextBundle, ownPackageName } = require("../mcp-server");
+    const root = makeTestDir("ck-own-");
+    const packageName = ownPackageName();
+    expect(packageName).toEqual(expect.any(String));
+    const outside = "persistence/widgets/widget.schema.ts";
+    const inside = "vendor/tool/src/widget.schema.ts";
+    fs.mkdirSync(path.join(root, "vendor/tool/src"), { recursive: true });
+    fs.mkdirSync(path.dirname(path.join(root, outside)), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "vendor/tool/package.json"),
+      JSON.stringify({ name: packageName }),
+    );
+    fs.writeFileSync(path.join(root, outside), "export class WidgetDocument {}\n");
+    fs.writeFileSync(path.join(root, inside), "export class WidgetDocument {}\n");
+    const map = {
+      modules: [],
+      controllers: [],
+      providers: [],
+      schemas: [
+        { name: "WidgetDocument", collection: "widgets", file: outside, fields: [] },
+        { name: "WidgetDocument", collection: "widgets", file: inside, fields: [] },
+      ],
+      sharedTypes: [],
+    };
+    const hidden = buildContextBundle(map, root, { task: "add a field to widgets", maxFiles: 12 });
+    expect(hidden.files).toContain(outside);
+    expect(hidden.files).not.toContain(inside);
+    const unscoped = String(packageName).split("/").pop();
+    const named = buildContextBundle(map, root, {
+      task: `add a field to widgets in the ${unscoped} package`,
+      maxFiles: 12,
+    });
+    expect(named.files).toContain(inside);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 });

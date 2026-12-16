@@ -26,18 +26,32 @@ function hasFlag(flag: string): boolean {
   return process.argv.includes(flag);
 }
 
-function mergeJsonFile(filePath: string, patch: Record<string, unknown>): void {
-  let existing: Record<string, unknown> = {};
-  if (fs.existsSync(filePath)) {
-    try {
-      existing = JSON.parse(fs.readFileSync(filePath, "utf-8"));
-    } catch {
-      /* overwrite corrupt file */
+function isWriteDenied(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code === "EPERM" || code === "EACCES" || code === "EROFS";
+}
+
+function mergeJsonFile(filePath: string, patch: Record<string, unknown>): boolean {
+  try {
+    let existing: Record<string, unknown> = {};
+    if (fs.existsSync(filePath)) {
+      try {
+        existing = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+      } catch {
+        /* overwrite corrupt file */
+      }
     }
+    const merged = deepMerge(existing, patch);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(merged, null, 2) + "\n");
+    return true;
+  } catch (err) {
+    if (isWriteDenied(err)) {
+      console.log(`  Skipped ${filePath} (${(err as NodeJS.ErrnoException).code}).`);
+      return false;
+    }
+    throw err;
   }
-  const merged = deepMerge(existing, patch);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(merged, null, 2) + "\n");
 }
 
 function deepMerge(target: any, source: any): any {
@@ -142,6 +156,19 @@ function hooksJsonPatch(): Record<string, unknown> {
   };
 }
 
+function tryWrite(label: string, write: () => void): boolean {
+  try {
+    write();
+    return true;
+  } catch (err) {
+    if (isWriteDenied(err)) {
+      console.log(`  Skipped ${label} (${(err as NodeJS.ErrnoException).code}).`);
+      return false;
+    }
+    throw err;
+  }
+}
+
 function appendToFile(filePath: string, entry: string, header: string): void {
   let content = "";
   if (fs.existsSync(filePath)) content = fs.readFileSync(filePath, "utf-8");
@@ -162,19 +189,25 @@ function appendToGitignore(projectRoot: string, lines: string[]): void {
   fs.appendFileSync(gitignorePath, section);
 }
 
-export function runInit(): void {
-  const rootArg = getArg("--root");
-  const isGlobal = hasFlag("--global");
+export function runInit(opts?: { root?: string; global?: boolean }): void {
+  const rootArg = opts?.root ?? getArg("--root");
+  const isGlobal = opts?.global ?? hasFlag("--global");
   const projectRoot = resolveProjectRoot({ explicit: rootArg }) || process.cwd();
 
   console.log(`Initializing context-kit in ${projectRoot}`);
 
-  ensureDataDir(projectRoot);
+  tryWrite(projectRoot, () => ensureDataDir(projectRoot));
 
   const configDest = guardConfigPath(projectRoot);
   if (!fs.existsSync(configDest)) {
-    fs.writeFileSync(configDest, JSON.stringify(DEFAULT_GUARD_CONFIG, null, 2) + "\n");
-    console.log(`  Created ${path.relative(projectRoot, configDest)}`);
+    if (
+      tryWrite(configDest, () => {
+        fs.mkdirSync(path.dirname(configDest), { recursive: true });
+        fs.writeFileSync(configDest, JSON.stringify(DEFAULT_GUARD_CONFIG, null, 2) + "\n");
+      })
+    ) {
+      console.log(`  Created ${path.relative(projectRoot, configDest)}`);
+    }
   } else {
     console.log(`  ${path.relative(projectRoot, configDest)} already exists (kept)`);
   }
@@ -182,60 +215,73 @@ export function runInit(): void {
   if (isGlobal) {
     const home = process.env.HOME || process.env.USERPROFILE || "";
     const cursorDir = path.join(home, ".cursor");
-    mergeJsonFile(path.join(cursorDir, "mcp.json"), mcpJsonPatch());
-    console.log("  Merged ~/.cursor/mcp.json");
-    mergeJsonFile(path.join(cursorDir, "hooks.json"), hooksJsonPatch());
-    console.log("  Merged ~/.cursor/hooks.json");
+    if (mergeJsonFile(path.join(cursorDir, "mcp.json"), mcpJsonPatch()))
+      console.log("  Merged ~/.cursor/mcp.json");
+    if (mergeJsonFile(path.join(cursorDir, "hooks.json"), hooksJsonPatch()))
+      console.log("  Merged ~/.cursor/hooks.json");
   } else {
     const cursorDir = path.join(projectRoot, ".cursor");
-    mergeJsonFile(path.join(cursorDir, "mcp.json"), mcpJsonPatch());
-    console.log(`  Merged .cursor/mcp.json`);
-    mergeJsonFile(path.join(cursorDir, "hooks.json"), hooksJsonPatch());
-    console.log(`  Merged .cursor/hooks.json`);
+    if (mergeJsonFile(path.join(cursorDir, "mcp.json"), mcpJsonPatch()))
+      console.log(`  Merged .cursor/mcp.json`);
+    if (mergeJsonFile(path.join(cursorDir, "hooks.json"), hooksJsonPatch()))
+      console.log(`  Merged .cursor/hooks.json`);
   }
 
   if (!isGlobal) {
     const rulePath = path.join(projectRoot, ".cursor", "rules", "context-kit.mdc");
     if (!fs.existsSync(rulePath)) {
-      fs.mkdirSync(path.dirname(rulePath), { recursive: true });
-      fs.writeFileSync(
-        rulePath,
-        [
-          "---",
-          'description: "Context Kit — call build_context_bundle before any Read/Grep"',
-          "alwaysApply: true",
-          "---",
-          "",
-          "# Context Kit — mandatory workflow",
-          "",
-          "## BEFORE any code change",
-          "",
-          "1. **Call `build_context_bundle`** (MCP tool, server `context-kit`) with your task description and `projectRoot` = the workspace absolute path.",
-          "2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.",
-          "3. If a specific symbol is missing from the bundle, use `get_schema`, `get_module`, `get_route`, `get_dto`, or `get_provider`. Only then use Grep for a targeted search.",
-          "",
-          "Run long commands (tests, build) with a blocking wait or the await tool, and read the result once. Never poll terminal output files.",
-          "Trust the bundle snippets. Do not re-read a file already included unless it was modified.",
-          "",
-        ].join("\n"),
-      );
-      console.log("  Created .cursor/rules/context-kit.mdc");
+      const wrote = tryWrite(rulePath, () => {
+        fs.mkdirSync(path.dirname(rulePath), { recursive: true });
+        fs.writeFileSync(
+          rulePath,
+          [
+            "---",
+            'description: "Context Kit — call build_context_bundle before any Read/Grep"',
+            "alwaysApply: true",
+            "---",
+            "",
+            "# Context Kit — mandatory workflow",
+            "",
+            "## BEFORE any code change",
+            "",
+            "1. **Call `build_context_bundle`** (MCP tool, server `context-kit`) with your task description and `projectRoot` = the workspace absolute path.",
+            "2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.",
+            "3. If a specific symbol is missing from the bundle, use `get_schema`, `get_module`, `get_route`, `get_dto`, or `get_provider`. Only then use Grep for a targeted search.",
+            "",
+            "Run long commands (tests, build) with a blocking wait or the await tool, and read the result once. Never poll terminal output files while a command is still running. When it has finished, read the output once.",
+            "Trust the bundle snippets. Do not re-read a file already included unless it was modified.",
+            "Run only the tests of the workspaces or packages you changed. Do not run the whole repository suite.",
+            "",
+          ].join("\n"),
+        );
+      });
+      if (wrote) console.log("  Created .cursor/rules/context-kit.mdc");
     }
   }
 
-  appendToGitignore(projectRoot, [
-    ".context-kit/token-usage.jsonl",
-    ".context-kit/guard-state/",
-    ".context-kit/debug.log",
-  ]);
-  console.log("  Updated .gitignore");
+  if (
+    tryWrite(".gitignore", () =>
+      appendToGitignore(projectRoot, [
+        ".context-kit/token-usage.jsonl",
+        ".context-kit/guard-state/",
+        ".context-kit/debug.log",
+      ]),
+    )
+  ) {
+    console.log("  Updated .gitignore");
+  }
 
-  appendToFile(
-    path.join(projectRoot, ".cursorignore"),
-    ".context-kit/repo-map.json",
-    "# context-kit — keep the large map out of agent context\n",
-  );
-  console.log("  Updated .cursorignore");
+  if (
+    tryWrite(".cursorignore", () =>
+      appendToFile(
+        path.join(projectRoot, ".cursorignore"),
+        ".context-kit/repo-map.json",
+        "# context-kit — keep the large map out of agent context\n",
+      ),
+    )
+  ) {
+    console.log("  Updated .cursorignore");
+  }
 
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -252,7 +298,7 @@ export function runInit(): void {
   console.log("\nDone. Restart Cursor to load the MCP server and hooks.");
 }
 
-function main() {
+export function main(): void {
   const command = process.argv[2];
   switch (command) {
     case "init":
@@ -307,4 +353,4 @@ Usage:
   }
 }
 
-main();
+if (require.main === module && !process.env.JEST_WORKER_ID) main();

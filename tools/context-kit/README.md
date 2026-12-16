@@ -50,20 +50,20 @@ The guard resolves the project root from `workspace_roots` in Cursor's hook payl
 
 Detects drifting sessions using documented Cursor hook events:
 
-| Detector                                                | Warn           | Block              |
-| ------------------------------------------------------- | -------------- | ------------------ |
-| Repeated identical tool calls (same call + same result) | 3x             | 5x                 |
-| Repeated shell failures                                 | 3 consecutive  | 6 consecutive      |
-| Context too large                                       | 75% full       | 92% full           |
-| Large tool outputs                                      | >50K chars     | >200K chars        |
-| Session tool budget                                     | 120 calls      | 250 calls          |
-| Terminal file polling                                   | 10 reads, once | every read from 15 |
+| Detector                                                   | Warn           | Block              |
+| ---------------------------------------------------------- | -------------- | ------------------ |
+| Repeated identical tool calls (same call + same result)    | 3x             | 5x                 |
+| Repeated shell failures                                    | 3 consecutive  | 6 consecutive      |
+| Context too large                                          | 75% full       | 92% full           |
+| Large tool outputs                                         | >50K chars     | >200K chars        |
+| Session tool budget                                        | 120 calls      | 250 calls          |
+| Terminal file polling (while the command is still running) | 10 reads, once | every read from 15 |
 
 Warnings are emitted once per detector per conversation. A higher band (context nearly full, a much larger tool output) can warn again. Blocking decisions still apply on every call that crosses the block threshold.
 
-Read-only tools (Read, Grep, AwaitShell, etc.) are not blocked for repeated calls. Reading Cursor terminal output files is different: after one warning, further polls are denied. The message tells the agent to use a blocking wait (`AwaitShell`) and read the output once.
+Read-only tools (Read, Grep, AwaitShell, etc.) are not blocked for repeated calls. Reading a terminal file while its command is still running (no `exit_code` or finished `status`) is different: after one warning, further polls are denied. The message tells the agent to wait with the await tool (`AwaitShell`) and read the output once the command has finished. A finished terminal file can be read; a second read of that same finished output is only a warning.
 
-`build_context_bundle` returns at most 12 files (`bundle.maxFiles` in the guard config, or the `maxFiles` argument; useful range 12–15). The highest-scoring files include their full content when it fits the token budget. Remaining paths are listed as "may also be relevant", with no snippet. Around the best-matching name, the bundle prefers the vertical slice: same-named schema, mapper, service, and port, the feature's shared type and API client, and the closest spec. Reading one file three times without a write in between is warned once (`explorationBudget.warnRepeatedFileReads`) and shows up as a waste flag, as do sessions whose reads land mostly outside the bundle. Every MCP tool call is appended to the token log. The report merges a server-side event with the matching hook event in a short window, and assigns a server event with no conversation id to the conversation whose time span contains it.
+`build_context_bundle` returns at most 12 files (`bundle.maxFiles` in the guard config; default 12). Passing `maxFiles` can only narrow that cap, not raise it. The highest-scoring files include their full content when it fits the token budget. Remaining paths are listed as "may also be relevant", with no snippet. Around the best-matching name, the bundle prefers the vertical slice: same-named schema, mapper, service, and port, the feature's shared type and API client, and the closest spec. Files that belong to this tool's own package are left out unless the task names the package. Reading one file three times without a write in between is warned once (`explorationBudget.warnRepeatedFileReads`) and shows up as a waste flag, as do sessions whose reads land mostly outside the bundle. Every MCP tool call is appended to the token log. The report merges a server-side event with the matching hook event in a short window, and assigns a server event with no conversation id to the conversation whose time span contains it.
 
 ### Debug mode
 

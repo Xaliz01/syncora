@@ -9,7 +9,7 @@ import {
 } from "../project";
 import * as path from "path";
 import * as fs from "fs";
-import * as os from "os";
+import { makeTestDir } from "./tmp-dir";
 
 const SYNCORA = "/agent/repos/syncora";
 const FUSE = "/Users/benoistbabin/Development/unity/fuse-arena";
@@ -138,11 +138,35 @@ describe("path helpers", () => {
   });
 });
 
+describe("cli entry", () => {
+  it("does not run main when imported under a test runner", () => {
+    const previous = process.argv;
+    process.argv = [
+      "node",
+      "jest",
+      "--config",
+      "jest.config.json",
+      "src/__tests__/project.spec.ts",
+    ];
+    const exitSpy = jest.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`exit ${code}`);
+    }) as typeof process.exit);
+    expect(() => {
+      jest.isolateModules(() => {
+        require("../cli");
+      });
+    }).not.toThrow();
+    expect(exitSpy).not.toHaveBeenCalled();
+    process.argv = previous;
+    exitSpy.mockRestore();
+  });
+});
+
 describe("init", () => {
   let tmpDir: string;
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ck-test-"));
+    tmpDir = makeTestDir("ck-test-");
     fs.writeFileSync(path.join(tmpDir, "package.json"), "{}");
   });
 
@@ -152,8 +176,7 @@ describe("init", () => {
 
   it("creates mcp.json and hooks.json", () => {
     const { runInit } = require("../cli");
-    process.argv = ["node", "cli.js", "init", "--root", tmpDir];
-    runInit();
+    runInit({ root: tmpDir });
     const mcp = JSON.parse(fs.readFileSync(path.join(tmpDir, ".cursor", "mcp.json"), "utf-8"));
     expect(mcp.mcpServers["context-kit"]).toBeDefined();
     const hooks = JSON.parse(fs.readFileSync(path.join(tmpDir, ".cursor", "hooks.json"), "utf-8"));
@@ -168,8 +191,7 @@ describe("init", () => {
       path.join(cursorDir, "mcp.json"),
       JSON.stringify({ mcpServers: { "my-server": { command: "my-cmd" } } }),
     );
-    process.argv = ["node", "cli.js", "init", "--root", tmpDir];
-    runInit();
+    runInit({ root: tmpDir });
     const mcp = JSON.parse(fs.readFileSync(path.join(cursorDir, "mcp.json"), "utf-8"));
     expect(mcp.mcpServers["my-server"]).toBeDefined();
     expect(mcp.mcpServers["context-kit"]).toBeDefined();
@@ -177,9 +199,8 @@ describe("init", () => {
 
   it("is idempotent", () => {
     const { runInit } = require("../cli");
-    process.argv = ["node", "cli.js", "init", "--root", tmpDir];
-    runInit();
-    runInit();
+    runInit({ root: tmpDir });
+    runInit({ root: tmpDir });
     const hooks = JSON.parse(fs.readFileSync(path.join(tmpDir, ".cursor", "hooks.json"), "utf-8"));
     const unique = new Set(hooks.hooks.preToolUse.map((e: any) => JSON.stringify(e)));
     expect(unique.size).toBe(hooks.hooks.preToolUse.length);
@@ -187,8 +208,7 @@ describe("init", () => {
 
   it("creates .cursorignore with repo-map.json", () => {
     const { runInit } = require("../cli");
-    process.argv = ["node", "cli.js", "init", "--root", tmpDir];
-    runInit();
+    runInit({ root: tmpDir });
     const cursorignore = fs.readFileSync(path.join(tmpDir, ".cursorignore"), "utf-8");
     expect(cursorignore).toContain(".context-kit/repo-map.json");
   });
@@ -196,8 +216,7 @@ describe("init", () => {
   it("appends to existing .gitignore", () => {
     const { runInit } = require("../cli");
     fs.writeFileSync(path.join(tmpDir, ".gitignore"), "node_modules/\n");
-    process.argv = ["node", "cli.js", "init", "--root", tmpDir];
-    runInit();
+    runInit({ root: tmpDir });
     const gitignore = fs.readFileSync(path.join(tmpDir, ".gitignore"), "utf-8");
     expect(gitignore).toContain(".context-kit/token-usage.jsonl");
     expect(gitignore).toContain("node_modules/");
@@ -205,8 +224,7 @@ describe("init", () => {
 
   it("creates context-kit.mdc rule with alwaysApply frontmatter", () => {
     const { runInit } = require("../cli");
-    process.argv = ["node", "cli.js", "init", "--root", tmpDir];
-    runInit();
+    runInit({ root: tmpDir });
     const rulePath = path.join(tmpDir, ".cursor", "rules", "context-kit.mdc");
     expect(fs.existsSync(rulePath)).toBe(true);
     const content = fs.readFileSync(rulePath, "utf-8");
@@ -216,12 +234,12 @@ describe("init", () => {
     expect(content).toContain("await tool");
     expect(content).toContain("Never poll terminal output files");
     expect(content).toContain("unless it was modified");
+    expect(content).toContain("workspaces or packages you changed");
   });
 
   it("includes beforeMCPExecution with guard in hooks.json", () => {
     const { runInit } = require("../cli");
-    process.argv = ["node", "cli.js", "init", "--root", tmpDir];
-    runInit();
+    runInit({ root: tmpDir });
     const hooks = JSON.parse(fs.readFileSync(path.join(tmpDir, ".cursor", "hooks.json"), "utf-8"));
     expect(hooks.hooks.beforeMCPExecution).toBeDefined();
     const cmds = hooks.hooks.beforeMCPExecution.map((h: any) => h.command);

@@ -28,9 +28,11 @@ import {
   checkTerminalPolling,
   isTerminalPollPath,
   noteFileModified,
+  terminalOutputFinished,
 } from "../guard";
 import * as fs from "fs";
 import * as path from "path";
+import { makeTestDir } from "./tmp-dir";
 
 const DEFAULT_RTC: RepeatedToolCallsConfig = {
   enabled: true,
@@ -79,6 +81,7 @@ function freshState(overrides?: Partial<SessionState>): SessionState {
     bundleFiles: [],
     filesRead: {},
     fileSignatures: {},
+    terminalFinishedReads: {},
     warnedFlags: {},
     recentCalls: [],
     pendingToolUseIds: {},
@@ -1091,10 +1094,7 @@ describe("checkExplorationBudget", () => {
   });
 
   it("resets the unchanged count when the file content changes", () => {
-    const fs = require("fs");
-    const os = require("os");
-    const path = require("path");
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ck-reread-"));
+    const dir = makeTestDir("ck-reread-");
     const filePath = path.join(dir, "widget.ts");
     fs.writeFileSync(filePath, "export const value = 1;\n");
     const cfg = freshConfig();
@@ -1202,6 +1202,60 @@ describe("checkTerminalPolling", () => {
     });
     expect(denied.permission).toBe("deny");
     expect(denied.agent_message).toContain("AwaitShell");
+  });
+
+  it("allows one read after the command has finished, even past the block threshold", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    const dir = makeTestDir("ck-term-");
+    const termPath = path.join(dir, ".cursor", "projects", "p", "terminals", "1.txt");
+    fs.mkdirSync(path.dirname(termPath), { recursive: true });
+    const running = [
+      "---",
+      "pid: 1",
+      "cwd: /repo",
+      "command: npm test",
+      "status: running",
+      "---",
+      "still downloading",
+      "",
+    ].join("\n");
+    fs.writeFileSync(termPath, running);
+    for (let i = 0; i < 15; i++) {
+      checkTerminalPolling(cfg, state, { tool_name: "Read", tool_input: { path: termPath } });
+    }
+    const blocked = checkTerminalPolling(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: termPath },
+    });
+    expect(blocked.level).toBe("block");
+    expect(blocked.message).toContain("still running");
+    expect(blocked.message).toContain("AwaitShell");
+
+    fs.writeFileSync(
+      termPath,
+      running +
+        "\nfailed\n---\nexit_code: 1\nelapsed_ms: 10\nended_at: 2026-12-16T00:00:00.000Z\n---\n",
+    );
+    const finished = checkTerminalPolling(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: termPath },
+    });
+    expect(finished.level).toBe("ok");
+    const again = checkTerminalPolling(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: termPath },
+    });
+    expect(again.level).toBe("warn");
+    expect(again.message).toContain("already read");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("treats exit_code and a finished status as completion", () => {
+    expect(terminalOutputFinished("status: running\n")).toBe(false);
+    expect(terminalOutputFinished("---\nstatus: succeeded\n---\n")).toBe(true);
+    expect(terminalOutputFinished("log\n---\nexit_code: 1\n---\n")).toBe(true);
+    expect(terminalOutputFinished("last_exit_code: 0\n")).toBe(true);
   });
 
   it("ignores Shell and Grep tools", () => {

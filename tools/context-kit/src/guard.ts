@@ -105,6 +105,7 @@ export interface SessionState {
   bundleFiles: string[];
   filesRead: Record<string, number>;
   fileSignatures: Record<string, string>;
+  terminalFinishedReads: Record<string, boolean>;
   warnedFlags: Record<string, boolean>;
   recentCalls: RecentCall[];
   pendingToolUseIds: Record<string, string>;
@@ -223,6 +224,7 @@ export function loadState(conversationId: string, projectRoot?: string): Session
         bundleFiles: loaded.bundleFiles || [],
         filesRead: loaded.filesRead || {},
         fileSignatures: loaded.fileSignatures || {},
+        terminalFinishedReads: loaded.terminalFinishedReads || {},
         warnedFlags: loaded.warnedFlags || {},
         recentCalls: loaded.recentCalls || [],
         pendingToolUseIds: loaded.pendingToolUseIds || {},
@@ -252,6 +254,7 @@ function freshState(conversationId: string): SessionState {
     bundleFiles: [],
     filesRead: {},
     fileSignatures: {},
+    terminalFinishedReads: {},
     warnedFlags: {},
     recentCalls: [],
     pendingToolUseIds: {},
@@ -679,6 +682,58 @@ export function isTerminalPollPath(filePath: string): boolean {
   return TERMINAL_PATH_RE.test(filePath);
 }
 
+const TERMINAL_DONE_STATUS = new Set([
+  "succeeded",
+  "success",
+  "failed",
+  "failure",
+  "error",
+  "killed",
+  "aborted",
+  "completed",
+  "exited",
+  "done",
+]);
+
+/** True when a terminal capture shows the command has exited. */
+export function terminalOutputFinished(text: string): boolean {
+  if (/(?:^|\n)exit_code:\s*\d+/.test(text)) return true;
+  if (/(?:^|\n)last_exit_code:\s*\d+/.test(text)) return true;
+  const status = text.match(/(?:^|\n)status:\s*([A-Za-z_]+)/);
+  if (!status) return false;
+  return TERMINAL_DONE_STATUS.has(status[1].toLowerCase());
+}
+
+function readTerminalEdges(filePath: string): string | null {
+  let fd: number | null = null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return null;
+    fd = fs.openSync(filePath, "r");
+    const headLen = Math.min(stat.size, 4096);
+    const head = Buffer.alloc(headLen);
+    fs.readSync(fd, head, 0, headLen, 0);
+    let tail = "";
+    if (stat.size > headLen) {
+      const tailLen = Math.min(2048, stat.size);
+      const tailBuf = Buffer.alloc(tailLen);
+      fs.readSync(fd, tailBuf, 0, tailLen, stat.size - tailLen);
+      tail = tailBuf.toString("utf8");
+    }
+    return head.toString("utf8") + "\n" + tail;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* already closed */
+      }
+    }
+  }
+}
+
 export function checkTerminalPolling(
   config: GuardConfig,
   state: SessionState,
@@ -693,12 +748,26 @@ export function checkTerminalPolling(
   if (!isTerminalPollPath(filePath))
     return { level: "ok", detector: "terminal_polling", message: "" };
 
+  const edges = readTerminalEdges(filePath);
+  if (edges !== null && terminalOutputFinished(edges)) {
+    state.terminalFinishedReads = state.terminalFinishedReads || {};
+    if (state.terminalFinishedReads[filePath]) {
+      return warnOnce(state, `terminal-finished:${filePath}`, {
+        level: "warn",
+        detector: "terminal_polling",
+        message: `The command in ${filePath} has finished and you already read its output. Reuse that output instead of reading the terminal file again.`,
+      });
+    }
+    state.terminalFinishedReads[filePath] = true;
+    return { level: "ok", detector: "terminal_polling", message: "" };
+  }
+
   state.terminalPollCount++;
   const blockAt = config.terminalPolling?.blockAfter ?? 15;
   const warnAt = config.terminalPolling?.warnAfter ?? 10;
 
   if (state.terminalPollCount >= blockAt) {
-    const msg = `BLOCKED: ${state.terminalPollCount} terminal file polls. Use the await tool (AwaitShell) to wait until the command finishes, then read the terminal output once.`;
+    const msg = `BLOCKED: ${state.terminalPollCount} reads of a terminal file while the command is still running. Use the await tool (AwaitShell) to wait until it finishes, then read the output once.`;
     state.blocks.push(`terminal_polling:${state.terminalPollCount}`);
     return { level: "block", detector: "terminal_polling", message: msg };
   }
@@ -707,7 +776,7 @@ export function checkTerminalPolling(
     return warnOnce(state, "terminal_polling", {
       level: "warn",
       detector: "terminal_polling",
-      message: `You have polled terminal output files ${state.terminalPollCount} times. Use a blocking wait (AwaitShell) instead of re-reading the terminal file. Further polls will be blocked.`,
+      message: `You have read a terminal file ${state.terminalPollCount} times while the command is still running. Use the await tool (AwaitShell) to wait until it finishes, then read the output once. Further polls of a running command will be blocked.`,
     });
   }
 

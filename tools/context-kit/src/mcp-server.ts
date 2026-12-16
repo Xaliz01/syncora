@@ -182,7 +182,7 @@ const TOOL_DEFS = [
         maxFiles: {
           type: "number",
           description:
-            "Maximum files to return (default 12, useful range 12–15). Highest-scoring files include full content when it fits; the rest are paths only.",
+            "Omit this. The server returns at most 12 files (the project guard-config cap). A smaller number narrows the bundle. A larger number is ignored.",
         },
         ...PROJECT_ROOT_PROP,
       },
@@ -364,6 +364,81 @@ function collectMapFiles(map: any): string[] {
     for (const item of list || []) if (item?.file) files.add(item.file);
   }
   return [...files];
+}
+
+/** Name of the package that contains this server, read from its package.json. */
+export function ownPackageName(): string | null {
+  let dir = __dirname;
+  for (let i = 0; i < 8; i++) {
+    const pkgPath = path.join(dir, "package.json");
+    if (fs.existsSync(pkgPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
+        if (typeof meta.name === "string" && meta.name && meta.bin) return meta.name;
+      } catch {
+        /* keep walking */
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+function taskNamesOwnPackage(keywords: string[], packageName: string | null): boolean {
+  if (!packageName) return false;
+  const unscoped = (packageName.split("/").pop() || packageName).toLowerCase();
+  const tokens = new Set([unscoped, unscoped.replace(/s$/, "")]);
+  return keywords.some((keyword) => tokens.has(keyword));
+}
+
+/**
+ * Directories inside the project that are a copy of this tool.
+ * The project root itself is never returned, so a repo that is the tool stays searchable.
+ */
+export function toolPackagePrefixes(projectRoot: string, files: string[]): string[] {
+  const name = ownPackageName();
+  if (!name) return [];
+  const root = path.resolve(projectRoot);
+  const seen = new Set<string>();
+  const prefixes: string[] = [];
+  for (const file of files) {
+    const parts = file.split(/[/\\]/);
+    for (let i = 1; i < parts.length; i++) {
+      const rel = parts.slice(0, i).join("/");
+      if (!rel || seen.has(rel)) continue;
+      seen.add(rel);
+      const abs = path.resolve(root, rel);
+      if (abs === root) continue;
+      const pkgPath = path.join(abs, "package.json");
+      if (!fs.existsSync(pkgPath)) continue;
+      try {
+        const meta = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
+        if (meta.name === name) prefixes.push(`${rel}/`);
+      } catch {
+        /* unreadable package manifest */
+      }
+    }
+  }
+  return prefixes;
+}
+
+function dropToolOwned(
+  scored: ScoredFile[],
+  root: string,
+  files: string[],
+  keywords: string[],
+): void {
+  if (taskNamesOwnPackage(keywords, ownPackageName())) return;
+  const prefixes = toolPackagePrefixes(root, files);
+  if (prefixes.length === 0) return;
+  for (const entry of scored) {
+    if (
+      prefixes.some((prefix) => entry.file === prefix.slice(0, -1) || entry.file.startsWith(prefix))
+    )
+      entry.score = 0;
+  }
 }
 
 function parseImportClauses(source: string): { spec: string; names: string[] }[] {
@@ -555,7 +630,10 @@ function readFileFull(relPath: string, rootDir: string): string {
   return fs.readFileSync(absPath, "utf-8");
 }
 
-function resolveBundleLimits(root: string, args: any): { maxFiles: number; tokenBudget: number } {
+export function resolveBundleLimits(
+  root: string,
+  args: any,
+): { maxFiles: number; tokenBudget: number } {
   let maxFiles = DEFAULT_BUNDLE_MAX_FILES;
   let tokenBudget = DEFAULT_BUNDLE_TOKEN_BUDGET;
   try {
@@ -568,8 +646,10 @@ function resolveBundleLimits(root: string, args: any): { maxFiles: number; token
   } catch {
     /* keep defaults */
   }
-  if (Number.isFinite(args?.maxFiles)) maxFiles = args.maxFiles;
-  if (Number.isFinite(args?.tokenBudget)) tokenBudget = args.tokenBudget;
+  const cap = maxFiles;
+  if (Number.isFinite(args?.maxFiles) && args.maxFiles > 0) maxFiles = Math.min(cap, args.maxFiles);
+  if (Number.isFinite(args?.tokenBudget) && args.tokenBudget > 0)
+    tokenBudget = Math.min(tokenBudget, args.tokenBudget);
   return {
     maxFiles: Math.min(30, Math.max(1, Math.floor(maxFiles))),
     tokenBudget: Math.max(500, Math.floor(tokenBudget)),
@@ -863,6 +943,12 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       }
 
       expandVerticalSlice(scored, map, root, keywords);
+      dropToolOwned(
+        scored,
+        root,
+        [...collectMapFiles(map), ...scored.map((entry) => entry.file)],
+        keywords,
+      );
 
       scored.sort((a, b) => b.score - a.score);
 
