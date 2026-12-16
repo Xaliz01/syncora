@@ -62,6 +62,7 @@ function freshConfig(): GuardConfig {
     largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
     sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
     explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
+    terminalPolling: { warnAfter: 10, blockAfter: 15 },
     bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
   };
 }
@@ -281,6 +282,17 @@ describe("checkRepeatedToolCalls", () => {
     expect(result.level).toBe("warn");
   });
 
+  it("warns only once for the same repeated call", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    const input = { tool_name: "Shell", tool_input: { command: "npm test" } };
+    let warned = 0;
+    for (let i = 0; i < 4; i++) {
+      if (checkRepeatedToolCalls(cfg, state, input).level === "warn") warned++;
+    }
+    expect(warned).toBe(1);
+  });
+
   it("does NOT block when results are all null (unknown outcome)", () => {
     const cfg = freshConfig();
     const state = freshState();
@@ -445,6 +457,15 @@ describe("checkSessionBudget", () => {
       "block",
     );
   });
+  it("warns once, and still blocks on every later call", () => {
+    const cfg = freshConfig();
+    const state = freshState({ toolCallCount: 119 });
+    expect(checkSessionBudget(cfg, state).level).toBe("warn");
+    expect(checkSessionBudget(cfg, state).level).toBe("ok");
+    const blocked = freshState({ toolCallCount: 249 });
+    expect(checkSessionBudget(cfg, blocked).level).toBe("block");
+    expect(checkSessionBudget(cfg, blocked).level).toBe("block");
+  });
 });
 
 describe("checkShellFailure", () => {
@@ -467,6 +488,16 @@ describe("checkShellFailure", () => {
       }).level,
     ).toBe("block");
   });
+  it("warns once and keeps blocking after the block threshold", () => {
+    const cfg = freshConfig();
+    const state = freshState({ consecutiveShellFailures: 2 });
+    const input = { tool_name: "Shell", error_message: "err" };
+    expect(checkShellFailure(cfg, state, input).level).toBe("warn");
+    expect(checkShellFailure(cfg, state, input).level).toBe("ok");
+    const blocking = freshState({ consecutiveShellFailures: 5 });
+    expect(checkShellFailure(cfg, blocking, input).level).toBe("block");
+    expect(checkShellFailure(cfg, blocking, input).level).toBe("block");
+  });
 });
 
 describe("checkLargeOutput", () => {
@@ -479,6 +510,14 @@ describe("checkLargeOutput", () => {
     expect(
       checkLargeOutput(freshConfig(), freshState(), { tool_output: "x".repeat(60000) }).level,
     ).toBe("warn");
+  });
+  it("warns once per size band", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    expect(checkLargeOutput(cfg, state, { tool_output: "x".repeat(60000) }).level).toBe("warn");
+    expect(checkLargeOutput(cfg, state, { tool_output: "x".repeat(60000) }).level).toBe("ok");
+    expect(checkLargeOutput(cfg, state, { tool_output: "x".repeat(200000) }).level).toBe("warn");
+    expect(checkLargeOutput(cfg, state, { tool_output: "x".repeat(200000) }).level).toBe("ok");
   });
 });
 
@@ -497,6 +536,17 @@ describe("checkContextGrowth", () => {
         context_usage_percent: 80,
         is_first_compaction: false,
       }).level,
+    ).toBe("warn");
+  });
+  it("warns once per threshold", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    const atWarn = { context_usage_percent: 80, is_first_compaction: true };
+    expect(checkContextGrowth(cfg, state, atWarn).level).toBe("warn");
+    expect(checkContextGrowth(cfg, state, atWarn).level).toBe("ok");
+    expect(
+      checkContextGrowth(cfg, state, { context_usage_percent: 95, is_first_compaction: true })
+        .level,
     ).toBe("warn");
   });
 });
@@ -1074,6 +1124,31 @@ describe("checkTerminalPolling", () => {
       tool_input: { path: termPath },
     });
     expect(r2.level).toBe("ok");
+  });
+
+  it("blocks every terminal read after the block threshold", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    const termPath = "/Users/me/.cursor/projects/p/terminals/885537.txt";
+    for (let i = 0; i < 14; i++)
+      checkTerminalPolling(cfg, state, { tool_name: "Read", tool_input: { path: termPath } });
+    const blocked = checkTerminalPolling(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: termPath },
+    });
+    expect(blocked.level).toBe("block");
+    expect(blocked.message).toContain("AwaitShell");
+    const again = checkTerminalPolling(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: termPath },
+    });
+    expect(again.level).toBe("block");
+    const denied = handlePreToolUse(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: termPath },
+    });
+    expect(denied.permission).toBe("deny");
+    expect(denied.agent_message).toContain("AwaitShell");
   });
 
   it("ignores Shell and Grep tools", () => {

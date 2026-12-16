@@ -38,7 +38,7 @@ Every tool accepts an optional `projectRoot` param (the absolute workspace path)
 | `get_schema`           | Mongoose schema with fields                     |
 | `get_dto`              | Shared type/interface                           |
 | `get_provider`         | Service, port, mapper info                      |
-| `build_context_bundle` | Minimal files + token estimate for a task       |
+| `build_context_bundle` | Capped file list, full content for top files    |
 
 ## Multi-root workspaces
 
@@ -50,15 +50,20 @@ The guard resolves the project root from `workspace_roots` in Cursor's hook payl
 
 Detects drifting sessions using documented Cursor hook events:
 
-| Detector                                                | Warn          | Block         |
-| ------------------------------------------------------- | ------------- | ------------- |
-| Repeated identical tool calls (same call + same result) | 3x            | 5x            |
-| Repeated shell failures                                 | 3 consecutive | 6 consecutive |
-| Context too large                                       | 75% full      | 92% full      |
-| Large tool outputs                                      | >50K chars    | >200K chars   |
-| Session tool budget                                     | 80 calls      | 150 calls     |
+| Detector                                                | Warn           | Block              |
+| ------------------------------------------------------- | -------------- | ------------------ |
+| Repeated identical tool calls (same call + same result) | 3x             | 5x                 |
+| Repeated shell failures                                 | 3 consecutive  | 6 consecutive      |
+| Context too large                                       | 75% full       | 92% full           |
+| Large tool outputs                                      | >50K chars     | >200K chars        |
+| Session tool budget                                     | 120 calls      | 250 calls          |
+| Terminal file polling                                   | 10 reads, once | every read from 15 |
 
-Read-only tools (Read, Grep, AwaitShell, etc.) are never blocked, only warned. Configure in `.context-kit/guard-config.json`.
+Warnings are emitted once per detector per conversation. A higher band (context nearly full, a much larger tool output) can warn again. Blocking decisions still apply on every call that crosses the block threshold.
+
+Read-only tools (Read, Grep, AwaitShell, etc.) are not blocked for repeated calls. Reading Cursor terminal output files is different: after one warning, further polls are denied. The message tells the agent to use a blocking wait (`AwaitShell`) and read the output once.
+
+`build_context_bundle` returns at most 12 files (`bundle.maxFiles` in the guard config, or the `maxFiles` argument; useful range 12–15). The highest-scoring files include their full content when it fits the token budget. Remaining paths are listed as "may also be relevant", with no snippet. Every MCP tool call is appended to the token log. The report merges a server-side event with the matching hook event in a short window, and assigns a server event with no conversation id to the conversation whose time span contains it.
 
 ### Debug mode
 

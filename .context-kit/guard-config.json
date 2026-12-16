@@ -61,8 +61,16 @@
     "warnAtReads": 30,
     "warnRepeatedFileReads": 3
   },
+  "terminalPolling": {
+    "warnAfter": 10,
+    "blockAfter": 15
+  },
   "bundleFirst": {
     "enabled": true,
     "markerMaxAgeMs": 7200000
+  },
+  "bundle": {
+    "maxFiles": 12,
+    "tokenBudget": 7000
   }
 }

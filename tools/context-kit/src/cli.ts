@@ -109,7 +109,9 @@ const DEFAULT_GUARD_CONFIG = {
   largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
   sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
   explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
+  terminalPolling: { warnAfter: 10, blockAfter: 15 },
   bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
+  bundle: { maxFiles: 12, tokenBudget: 7000 },
 };
 
 function mcpJsonPatch(): Record<string, unknown> {
@@ -212,7 +214,8 @@ export function runInit(): void {
           "2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.",
           "3. If a specific symbol is missing from the bundle, use `get_schema`, `get_module`, `get_route`, `get_dto`, or `get_provider`. Only then use Grep for a targeted search.",
           "",
-          "Run long commands (tests, build) blocking with a timeout and read the result once. Never poll terminal output files repeatedly.",
+          "Run long commands (tests, build) with a blocking wait or the await tool, and read the result once. Never poll terminal output files.",
+          "Trust the bundle snippets. Do not re-read a file already included unless it was modified.",
           "",
         ].join("\n"),
       );
@@ -270,18 +273,24 @@ function main() {
       runTokenReport(rootArg);
       break;
     }
-    case "mcp":
+    case "mcp": {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require("./mcp-server");
+      const { startMcpServer } = require("./mcp-server");
+      startMcpServer();
       break;
-    case "guard":
+    }
+    case "guard": {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require("./guard");
+      const { runGuard } = require("./guard");
+      void runGuard();
       break;
-    case "token-hook":
+    }
+    case "token-hook": {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require("./token-hook");
+      const { runTokenHook } = require("./token-hook");
+      void runTokenHook();
       break;
+    }
     default:
       console.log(`context-kit — Cursor context builder & session guard
 

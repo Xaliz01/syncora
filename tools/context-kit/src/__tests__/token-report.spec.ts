@@ -1,0 +1,103 @@
+import { prepareUsageRecords, summarize } from "../token-report";
+
+describe("MCP report dedupe and attribution", () => {
+  it("merges a server event with the hook event and keeps the conversation", () => {
+    const records = [
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "postToolUse",
+        conversationId: "c330b920",
+        toolName: "Read",
+      },
+      {
+        timestamp: "2026-12-16T10:00:05.000Z",
+        event: "postToolUse",
+        conversationId: "c330b920",
+        toolName: "MCP:get_dto",
+      },
+      {
+        timestamp: "2026-12-16T10:00:05.400Z",
+        event: "mcp",
+        toolName: "get_dto",
+      },
+      {
+        timestamp: "2026-12-16T10:00:20.000Z",
+        event: "mcp",
+        toolName: "build_context_bundle",
+        fileCount: 12,
+        tokenEstimate: 100,
+        files: ["a.ts"],
+      },
+      {
+        timestamp: "2026-12-16T10:00:40.000Z",
+        event: "stop",
+        conversationId: "c330b920",
+      },
+    ];
+
+    const prepared = prepareUsageRecords(records);
+    const names = prepared.map((record) => record.toolName).filter(Boolean);
+    expect(names.filter((name) => name === "get_dto")).toHaveLength(1);
+    expect(names.some((name) => name?.startsWith("MCP:"))).toBe(false);
+    expect(
+      prepared.find((record) => record.toolName === "build_context_bundle")?.conversationId,
+    ).toBe("c330b920");
+    expect(prepared.some((record) => (record.conversationId || "unknown") === "unknown")).toBe(
+      false,
+    );
+
+    const summary = summarize(records);
+    expect(summary.byConversation.has("unknown")).toBe(false);
+    const conv = summary.byConversation.get("c330b920");
+    expect(conv?.toolBreakdown["get_dto"]).toBe(1);
+    expect(conv?.toolBreakdown["MCP:get_dto"]).toBeUndefined();
+    expect(conv?.toolBreakdown["build_context_bundle"]).toBe(1);
+    expect(conv?.bundleUsed).toBe(true);
+    expect(conv?.bundleFileCount).toBe(12);
+  });
+
+  it("keeps distinct calls of the same tool that are not in the same window", () => {
+    const summary = summarize([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "get_dto",
+      },
+      {
+        timestamp: "2026-12-16T10:05:00.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "get_dto",
+      },
+    ]);
+    expect(summary.byConversation.get("c1")?.toolBreakdown["get_dto"]).toBe(2);
+  });
+
+  it("attributes a server event that falls just before the conversation span", () => {
+    const summary = summarize([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "mcp",
+        toolName: "build_context_bundle",
+        fileCount: 4,
+        files: ["a.ts"],
+        tokenEstimate: 20,
+      },
+      {
+        timestamp: "2026-12-16T10:00:30.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+      },
+      {
+        timestamp: "2026-12-16T10:01:00.000Z",
+        event: "stop",
+        conversationId: "c1",
+      },
+    ]);
+    expect(summary.byConversation.get("c1")?.bundleUsed).toBe(true);
+    expect(summary.byConversation.get("c1")?.bundleFileCount).toBe(4);
+    expect(summary.byConversation.has("unknown")).toBe(false);
+  });
+});

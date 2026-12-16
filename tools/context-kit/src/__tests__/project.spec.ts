@@ -213,6 +213,9 @@ describe("init", () => {
     expect(content).toContain("alwaysApply: true");
     expect(content).toContain("---");
     expect(content).toContain("build_context_bundle");
+    expect(content).toContain("await tool");
+    expect(content).toContain("Never poll terminal output files");
+    expect(content).toContain("unless it was modified");
   });
 
   it("includes beforeMCPExecution with guard in hooks.json", () => {

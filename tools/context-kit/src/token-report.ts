@@ -47,6 +47,7 @@ interface AnyRecord {
   mcpServerName?: string | null;
   toolNameMcp?: string;
   fileCount?: number;
+  tokenEstimate?: number;
   files?: string[];
 }
 
@@ -208,7 +209,132 @@ interface Summary {
   warnings: string[];
 }
 
-function summarize(records: AnyRecord[]): Summary {
+export function conversationIdOf(record: AnyRecord): string {
+  return record.conversationId || record.conversation_id || "unknown";
+}
+
+export function normalizeToolName(name: string | null | undefined): string {
+  if (!name) return "";
+  return name.replace(/^MCP:/i, "");
+}
+
+const MCP_SERVER_HOOK_WINDOW_MS = 10_000;
+const MCP_PREFIX_WINDOW_MS = 3_000;
+const MCP_SPAN_SLACK_MS = 180_000;
+
+type PreparedRecord = AnyRecord & { mcpPrefixed?: boolean };
+
+function pairTwin(
+  copy: PreparedRecord[],
+  suppressed: Set<number>,
+  index: number,
+  windowMs: number,
+  accept: (otherIndex: number) => boolean,
+): void {
+  const record = copy[index];
+  const at = Date.parse(record.timestamp);
+  if (!record.toolName || Number.isNaN(at)) return;
+  let best = -1;
+  let bestDt = Infinity;
+  for (let other = 0; other < copy.length; other++) {
+    if (other === index || suppressed.has(other) || !accept(other)) continue;
+    const candidate = copy[other];
+    if (normalizeToolName(candidate.toolName) !== record.toolName) continue;
+    const dt = Math.abs(Date.parse(candidate.timestamp) - at);
+    if (Number.isNaN(dt) || dt > windowMs || dt >= bestDt) continue;
+    bestDt = dt;
+    best = other;
+  }
+  if (best < 0) return;
+  const serverConv = conversationIdOf(record);
+  const hookConv = conversationIdOf(copy[best]);
+  if (serverConv === "unknown" && hookConv !== "unknown") record.conversationId = hookConv;
+  if (hookConv === "unknown" && serverConv !== "unknown") copy[best].conversationId = serverConv;
+  suppressed.add(best);
+}
+
+/**
+ * Normalize MCP tool names, collapse a server trace and the matching hook
+ * event inside a short window, and assign server-side events that have no
+ * conversation id to the conversation whose time span contains them.
+ */
+export function prepareUsageRecords(records: AnyRecord[]): AnyRecord[] {
+  const copy: PreparedRecord[] = records.map((record) => ({
+    ...record,
+    toolName: record.toolName ? normalizeToolName(record.toolName) : record.toolName,
+    mcpPrefixed: !!(record.toolName && /^MCP:/i.test(record.toolName)),
+  }));
+  const suppressed = new Set<number>();
+
+  for (let i = 0; i < copy.length; i++) {
+    if (copy[i].event !== "mcp") continue;
+    pairTwin(
+      copy,
+      suppressed,
+      i,
+      MCP_SERVER_HOOK_WINDOW_MS,
+      (other) => copy[other].event !== "mcp",
+    );
+  }
+
+  for (let i = 0; i < copy.length; i++) {
+    if (suppressed.has(i) || !copy[i].mcpPrefixed) continue;
+    pairTwin(
+      copy,
+      suppressed,
+      i,
+      MCP_PREFIX_WINDOW_MS,
+      (other) => !copy[other].mcpPrefixed && copy[other].event !== "mcp",
+    );
+  }
+
+  const spans = new Map<string, { min: number; max: number }>();
+  for (const record of copy) {
+    const conv = conversationIdOf(record);
+    if (conv === "unknown" || !record.timestamp) continue;
+    const at = Date.parse(record.timestamp);
+    if (Number.isNaN(at)) continue;
+    const span = spans.get(conv) || { min: at, max: at };
+    span.min = Math.min(span.min, at);
+    span.max = Math.max(span.max, at);
+    spans.set(conv, span);
+  }
+
+  for (const record of copy) {
+    if (record.event !== "mcp" || conversationIdOf(record) !== "unknown") continue;
+    const at = Date.parse(record.timestamp);
+    if (Number.isNaN(at)) continue;
+    let best: string | null = null;
+    let bestWidth = Infinity;
+    for (const [id, span] of spans) {
+      if (at < span.min || at > span.max) continue;
+      const width = span.max - span.min;
+      if (width < bestWidth) {
+        bestWidth = width;
+        best = id;
+      }
+    }
+    if (!best) {
+      const near: string[] = [];
+      for (const [id, span] of spans) {
+        if (at >= span.min - MCP_SPAN_SLACK_MS && at <= span.max + MCP_SPAN_SLACK_MS) near.push(id);
+      }
+      if (near.length === 1) best = near[0];
+    }
+    if (best) record.conversationId = best;
+  }
+
+  return copy
+    .filter((_, index) => !suppressed.has(index))
+    .map((record) => {
+      const cleaned = { ...record };
+      delete cleaned.mcpPrefixed;
+      return cleaned;
+    });
+}
+
+export function summarize(records: AnyRecord[]): Summary {
+  records = prepareUsageRecords(records);
   const s: Summary = {
     totalEvents: records.length,
     totalToolCalls: 0,

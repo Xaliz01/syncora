@@ -11,7 +11,9 @@ alwaysApply: true
 2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.
 3. If a specific symbol is missing from the bundle, use `get_schema`, `get_module`, `get_route`, `get_dto`, or `get_provider` to find it. Only then use Grep for a targeted search.
 
-Run long commands (tests, build) blocking with a timeout and read the result once. Never poll terminal output files repeatedly.
+Run long commands (tests, build) with a blocking wait or the await tool, and read the result once. Never poll terminal output files.
+
+Trust the bundle snippets. Do not re-read a file already included unless it was modified.
 
 Skipping the bundle wastes thousands of tokens reading irrelevant files. The guard will warn you.
 

@@ -16,6 +16,7 @@ import {
   tokenUsagePath,
   bundleMarkerPath,
   guardStateDir,
+  guardConfigPath,
   ensureDataDir,
   type BundleMarker,
 } from "./project";
@@ -174,6 +175,15 @@ const TOOL_DEFS = [
       type: "object" as const,
       properties: {
         task: { type: "string", description: "Natural-language task description" },
+        tokenBudget: {
+          type: "number",
+          description: "Token budget for the bundle (default 7000).",
+        },
+        maxFiles: {
+          type: "number",
+          description:
+            "Maximum files to return (default 12, useful range 12–15). Highest-scoring files include full content when it fits; the rest are paths only.",
+        },
         ...PROJECT_ROOT_PROP,
       },
       required: ["task"],
@@ -285,7 +295,196 @@ export function extractKeywords(task: string): string[] {
     .filter((w) => w.length > 2 && !STOP_WORDS.has(w));
 }
 
-const DEFAULT_BUNDLE_TOKEN_BUDGET = 7000;
+export const DEFAULT_BUNDLE_TOKEN_BUDGET = 7000;
+export const DEFAULT_BUNDLE_MAX_FILES = 12;
+export const CORE_FILE_SCORE = 8;
+
+interface FileSlice {
+  file: string;
+  score: number;
+  schemas: any[];
+  routes: any[];
+  providers: any[];
+  sharedTypes: any[];
+}
+
+export function partitionBundleFiles(
+  scored: { file: string; score: number }[],
+  maxFiles: number,
+): {
+  selected: { file: string; score: number }[];
+  core: string[];
+  alsoRelevant: string[];
+  trimmedFiles: number;
+} {
+  const cap = Math.min(30, Math.max(1, Math.floor(maxFiles) || DEFAULT_BUNDLE_MAX_FILES));
+  const ranked: { file: string; score: number }[] = [];
+  const seen = new Set<string>();
+  const sorted = [...scored].sort((a, b) => b.score - a.score);
+  for (const entry of sorted) {
+    if (entry.score <= 0 || seen.has(entry.file)) continue;
+    seen.add(entry.file);
+    ranked.push(entry);
+  }
+  const selected = ranked.slice(0, cap);
+  return {
+    selected,
+    core: selected.filter((e) => e.score >= CORE_FILE_SCORE).map((e) => e.file),
+    alsoRelevant: selected.filter((e) => e.score < CORE_FILE_SCORE).map((e) => e.file),
+    trimmedFiles: ranked.length - selected.length,
+  };
+}
+
+export function attachCoreSnippets(
+  bundle: { snippets: Record<string, string> },
+  coreFiles: string[],
+  tokenBudget: number,
+  readContent: (file: string) => string,
+  reserve = 250,
+): void {
+  for (const file of coreFiles) {
+    bundle.snippets[file] = readContent(file);
+    if (estimateTokens(JSON.stringify(bundle)) > tokenBudget - reserve) {
+      delete bundle.snippets[file];
+    }
+  }
+}
+
+function readFileFull(relPath: string, rootDir: string): string {
+  const absPath = path.join(rootDir, relPath);
+  if (!fs.existsSync(absPath)) return `[file not found: ${relPath}]`;
+  return fs.readFileSync(absPath, "utf-8");
+}
+
+function resolveBundleLimits(root: string, args: any): { maxFiles: number; tokenBudget: number } {
+  let maxFiles = DEFAULT_BUNDLE_MAX_FILES;
+  let tokenBudget = DEFAULT_BUNDLE_TOKEN_BUDGET;
+  try {
+    const cfgPath = guardConfigPath(root);
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+      if (Number.isFinite(cfg?.bundle?.maxFiles)) maxFiles = cfg.bundle.maxFiles;
+      if (Number.isFinite(cfg?.bundle?.tokenBudget)) tokenBudget = cfg.bundle.tokenBudget;
+    }
+  } catch {
+    /* keep defaults */
+  }
+  if (Number.isFinite(args?.maxFiles)) maxFiles = args.maxFiles;
+  if (Number.isFinite(args?.tokenBudget)) tokenBudget = args.tokenBudget;
+  return {
+    maxFiles: Math.min(30, Math.max(1, Math.floor(maxFiles))),
+    tokenBudget: Math.max(500, Math.floor(tokenBudget)),
+  };
+}
+
+function fileSlice(map: any, file: string, score: number): FileSlice {
+  const schemas: any[] = [];
+  const routes: any[] = [];
+  const providers: any[] = [];
+  const sharedTypes: any[] = [];
+  for (const s of map.schemas || []) {
+    if (s.file === file) {
+      schemas.push({
+        name: s.name,
+        collection: s.collection,
+        fields: (s.fields || []).map((f: any) => f.name),
+      });
+    }
+  }
+  for (const p of map.providers || []) {
+    if (p.file === file) providers.push({ name: p.name, kind: p.kind, file: p.file });
+  }
+  for (const c of map.controllers || []) {
+    if (c.file === file) {
+      routes.push(
+        ...(c.routes || []).map((r: any) => ({
+          method: r.method,
+          path: c.basePath + (r.path ? "/" + r.path : ""),
+          handler: r.handler,
+        })),
+      );
+    }
+  }
+  for (const t of map.sharedTypes || []) {
+    if (t.file === file) sharedTypes.push({ name: t.name, file: t.file });
+  }
+  return { file, score, schemas, routes, providers, sharedTypes };
+}
+
+function bundleInstruction(
+  task: string,
+  files: string[],
+  withContent: string[],
+  pathOnly: string[],
+): string {
+  const lines = [
+    `CONTEXT BUNDLE for task: "${task}"`,
+    `${files.length} files. Work from these files.`,
+  ];
+  if (withContent.length > 0) {
+    lines.push(`Full content is included for: ${withContent.join(", ")}.`);
+  }
+  if (pathOnly.length > 0) {
+    lines.push(`May also be relevant (paths only, no content): ${pathOnly.join(", ")}.`);
+  }
+  lines.push(
+    "Trust the included content. Do not re-read a file already included unless it was modified.",
+  );
+  lines.push(
+    "You may Read a file outside this bundle only when you need a specific symbol that is not here.",
+  );
+  return lines.join("\n");
+}
+
+function metadataTokens(slices: FileSlice[]): number {
+  const preview = {
+    files: slices.map((s) => s.file),
+    schemas: slices.flatMap((s) => s.schemas),
+    routes: slices.flatMap((s) => s.routes),
+    providers: slices.flatMap((s) => s.providers),
+    sharedTypes: slices.flatMap((s) => s.sharedTypes),
+    snippets: {},
+    alsoRelevant: slices.filter((s) => s.score < CORE_FILE_SCORE).map((s) => s.file),
+  };
+  return estimateTokens(JSON.stringify(preview)) + 400;
+}
+
+export function traceMcpTool(root: string, toolName: string, args: any, result: any): void {
+  try {
+    ensureDataDir(root);
+    const summary: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(args || {})) {
+      if (key === "projectRoot") continue;
+      if (typeof value === "string") summary[key] = value.slice(0, 200);
+      else if (typeof value === "number" || typeof value === "boolean") summary[key] = value;
+    }
+    const timestamp = new Date().toISOString();
+    const mcpEvent: Record<string, unknown> = {
+      timestamp,
+      event: "mcp",
+      toolName,
+      args: summary,
+    };
+    if (toolName === "build_context_bundle" && result && Array.isArray(result.files)) {
+      mcpEvent.task = typeof args?.task === "string" ? args.task : "";
+      mcpEvent.fileCount = result.files.length;
+      mcpEvent.tokenEstimate = result.tokenEstimate;
+      mcpEvent.files = result.files;
+      const markerDir = guardStateDir(root);
+      fs.mkdirSync(markerDir, { recursive: true });
+      const marker: BundleMarker = {
+        timestamp,
+        task: typeof args?.task === "string" ? args.task : "",
+        files: result.files,
+        tokenEstimate: result.tokenEstimate || 0,
+      };
+      fs.writeFileSync(bundleMarkerPath(root), JSON.stringify(marker));
+    }
+    fs.appendFileSync(tokenUsagePath(root), JSON.stringify(mcpEvent) + "\n");
+  } catch {
+    /* best-effort tracing */
+  }
+}
 
 interface ScoredFile {
   file: string;
@@ -414,7 +613,6 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
           hint: "No meaningful keywords.",
         };
 
-      const tokenBudget = args.tokenBudget || DEFAULT_BUNDLE_TOKEN_BUDGET;
       const scored: ScoredFile[] = [];
 
       for (const s of map.schemas) {
@@ -499,137 +697,66 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
 
       scored.sort((a, b) => b.score - a.score);
 
-      const bundle: any = {
-        files: [],
-        schemas: [],
-        routes: [],
-        providers: [],
-        sharedTypes: [],
-        snippets: {},
-      };
-      const includedFiles = new Set<string>();
-      let trimmedCount = 0;
-
-      const metaBudget = Math.floor(tokenBudget * 0.5);
-
-      for (const entry of scored) {
-        if (includedFiles.has(entry.file)) continue;
-        const file = entry.file;
-
-        const trial: any = {
-          schemas: [...bundle.schemas],
-          routes: [...bundle.routes],
-          providers: [...bundle.providers],
-          sharedTypes: [...bundle.sharedTypes],
-        };
-        for (const s of map.schemas)
-          if (s.file === file)
-            trial.schemas.push({
-              name: s.name,
-              collection: s.collection,
-              fields: s.fields.map((f: any) => f.name),
-            });
-        for (const p of map.providers)
-          if (p.file === file) trial.providers.push({ name: p.name, kind: p.kind, file: p.file });
-        for (const c of map.controllers)
-          if (c.file === file)
-            trial.routes.push(
-              ...c.routes.map((r: any) => ({
-                method: r.method,
-                path: c.basePath + (r.path ? "/" + r.path : ""),
-                handler: r.handler,
-              })),
-            );
-        for (const t of map.sharedTypes)
-          if (t.file === file) trial.sharedTypes.push({ name: t.name, file: t.file });
-
-        const trialBundle = {
-          ...bundle,
-          schemas: trial.schemas,
-          routes: trial.routes,
-          providers: trial.providers,
-          sharedTypes: trial.sharedTypes,
-          files: [...Array.from(includedFiles), file],
-        };
-        if (estimateTokens(JSON.stringify(trialBundle)) > metaBudget && includedFiles.size > 0) {
+      const { maxFiles, tokenBudget } = resolveBundleLimits(root, args);
+      const partitioned = partitionBundleFiles(scored, maxFiles);
+      let trimmedCount = partitioned.trimmedFiles;
+      const slices = partitioned.selected.map((entry) => fileSlice(map, entry.file, entry.score));
+      const kept: FileSlice[] = [];
+      for (const slice of slices) {
+        if (kept.length > 0 && metadataTokens([...kept, slice]) > tokenBudget) {
           trimmedCount++;
           continue;
         }
-
-        bundle.schemas = trial.schemas;
-        bundle.routes = trial.routes;
-        bundle.providers = trial.providers;
-        bundle.sharedTypes = trial.sharedTypes;
-        includedFiles.add(file);
+        kept.push(slice);
       }
 
-      bundle.files = Array.from(includedFiles).sort();
-
-      bundle.instruction = `CONTEXT BUNDLE for task: "${args.task}"\n${bundle.files.length} files. Work ONLY from these files.\nFiles: ${bundle.files.join(", ")}`;
-      bundle.matchedKeywords = keywords;
-      bundle.tokenBudget = tokenBudget;
-      const snippets: Record<string, string> = {};
-      bundle.snippets = snippets;
-      const topCoreFiles = new Set(scored.filter((e) => e.score >= 8).map((e) => e.file));
-      for (const file of bundle.files) {
-        const preSize = estimateTokens(JSON.stringify(bundle));
-        if (preSize >= tokenBudget - 300) break;
-        const content = readFileSnippet(file, root);
-        const remaining = tokenBudget - preSize - 300;
-        if (remaining <= 50) break;
-        const isCore = topCoreFiles.has(file);
-        const maxSnippet = isCore ? 3000 : 1000;
-        if (content.length <= 500 && estimateTokens(content) <= remaining) {
-          snippets[file] = content;
-        } else {
-          const maxChars = Math.min(Math.floor(remaining * 3.5), maxSnippet);
-          if (maxChars > 80) snippets[file] = content.slice(0, maxChars) + "\n… [Read full file]";
-        }
-        if (estimateTokens(JSON.stringify(bundle)) >= tokenBudget - 100) {
-          delete snippets[file];
-          break;
-        }
+      const bundle: any = {
+        files: kept.map((s) => s.file),
+        schemas: kept.flatMap((s) => s.schemas),
+        routes: kept.flatMap((s) => s.routes),
+        providers: kept.flatMap((s) => s.providers),
+        sharedTypes: kept.flatMap((s) => s.sharedTypes),
+        snippets: {},
+        alsoRelevant: kept.filter((s) => s.score < CORE_FILE_SCORE).map((s) => s.file),
+        matchedKeywords: keywords,
+        tokenBudget,
+        maxFiles,
+      };
+      const coreKept = kept.filter((s) => s.score >= CORE_FILE_SCORE).map((s) => s.file);
+      bundle.instruction = bundleInstruction(
+        args.task,
+        bundle.files,
+        coreKept,
+        bundle.alsoRelevant,
+      );
+      attachCoreSnippets(bundle, coreKept, tokenBudget, (file) => readFileFull(file, root));
+      const refreshInstruction = () => {
+        const withContent = Object.keys(bundle.snippets);
+        const pathOnly = bundle.files.filter((f: string) => !bundle.snippets[f]);
+        bundle.instruction = bundleInstruction(args.task, bundle.files, withContent, pathOnly);
+      };
+      refreshInstruction();
+      while (
+        Object.keys(bundle.snippets).length > 0 &&
+        estimateTokens(JSON.stringify(bundle)) > tokenBudget
+      ) {
+        const keys = Object.keys(bundle.snippets);
+        delete bundle.snippets[keys[keys.length - 1]];
+        refreshInstruction();
       }
 
       bundle.tokenEstimate = estimateTokens(JSON.stringify(bundle));
       if (trimmedCount > 0) bundle.trimmedFiles = trimmedCount;
-
-      bundle.instruction +=
-        "\nYou may Read files outside this bundle if you need a specific symbol, but start with the bundle files.";
-
-      try {
-        ensureDataDir(root);
-        const jsonlPath = tokenUsagePath(root);
-        const mcpEvent = {
-          timestamp: new Date().toISOString(),
-          event: "mcp",
-          toolName: "build_context_bundle",
-          task: args.task,
-          fileCount: bundle.files.length,
-          tokenEstimate: bundle.tokenEstimate,
-          files: bundle.files,
-        };
-        fs.appendFileSync(jsonlPath, JSON.stringify(mcpEvent) + "\n");
-
-        const markerDir = guardStateDir(root);
-        fs.mkdirSync(markerDir, { recursive: true });
-        const marker: BundleMarker = {
-          timestamp: new Date().toISOString(),
-          task: args.task || "",
-          files: bundle.files,
-          tokenEstimate: bundle.tokenEstimate,
-        };
-        fs.writeFileSync(bundleMarkerPath(root), JSON.stringify(marker));
-      } catch {
-        /* best-effort tracing */
-      }
-
       return bundle;
     }
 
     default:
       return { error: `Unknown tool: ${tool}` };
   }
+}
+
+export function buildContextBundle(map: any, root: string, args: any): any {
+  return dispatch(map, root, "build_context_bundle", args);
 }
 
 function sendJson(obj: any) {
@@ -667,9 +794,13 @@ function handleMessage(msg: any) {
   }
 
   if (method === "tools/call") {
-    const toolName = msg.params?.name;
+    const toolName = msg.params?.name || "unknown";
     const args = msg.params?.arguments || {};
-    const result = withMap(args, (map, root) => dispatch(map, root, toolName, args));
+    const root = resolveRoot(args);
+    const result = withMap(args, (map, resolvedRoot) =>
+      dispatch(map, resolvedRoot, toolName, args),
+    );
+    if (root) traceMcpTool(root, toolName, args, result);
     return sendJson({
       jsonrpc: "2.0",
       id,
@@ -680,7 +811,7 @@ function handleMessage(msg: any) {
   sendJson({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
 }
 
-function main() {
+export function startMcpServer(): void {
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
   rl.on("line", (line: string) => {
     try {
@@ -691,4 +822,4 @@ function main() {
   });
 }
 
-main();
+if (require.main === module) startMcpServer();

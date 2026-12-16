@@ -80,6 +80,10 @@ export interface GuardConfig {
     warnAtReads: number;
     warnRepeatedFileReads: number;
   };
+  terminalPolling: {
+    warnAfter: number;
+    blockAfter: number;
+  };
   bundleFirst: {
     enabled: boolean;
     markerMaxAgeMs: number;
@@ -182,6 +186,7 @@ export function loadConfig(configPath?: string | null): GuardConfig {
     largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
     sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
     explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
+    terminalPolling: { warnAfter: 10, blockAfter: 15 },
     bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
   };
   if (!configPath || !fs.existsSync(configPath)) return defaults;
@@ -386,8 +391,14 @@ export function checkRepeatedToolCalls(
   if (readOnly) {
     if (confirmedStale >= config.repeatedToolCalls.warnAfter) {
       const msg = `WARNING: Same read-only call (${toolName}) repeated ${confirmedStale} times with identical results — no new information. Try a different query or approach.`;
-      state.warnings.push(`repeated_tool_calls:readonly:${fp.slice(0, 60)}`);
-      return { level: "warn", detector: "repeated_tool_calls", message: msg };
+      const result = warnOnce(state, `repeated_readonly:${fp}`, {
+        level: "warn",
+        detector: "repeated_tool_calls",
+        message: msg,
+      });
+      if (result.level === "warn")
+        state.warnings.push(`repeated_tool_calls:readonly:${fp.slice(0, 60)}`);
+      return result;
     }
     return { level: "ok", detector: "repeated_tool_calls", message: "" };
   }
@@ -399,8 +410,13 @@ export function checkRepeatedToolCalls(
   }
   if (totalMatches >= config.repeatedToolCalls.warnAfter) {
     const msg = `WARNING: You've made the same tool call ${totalMatches} times recently. You may be looping. Try a different approach or use build_context_bundle to narrow scope.`;
-    state.warnings.push(`repeated_tool_calls:${fp.slice(0, 60)}`);
-    return { level: "warn", detector: "repeated_tool_calls", message: msg };
+    const result = warnOnce(state, `repeated:${fp}`, {
+      level: "warn",
+      detector: "repeated_tool_calls",
+      message: msg,
+    });
+    if (result.level === "warn") state.warnings.push(`repeated_tool_calls:${fp.slice(0, 60)}`);
+    return result;
   }
   return { level: "ok", detector: "repeated_tool_calls", message: "" };
 }
@@ -560,8 +576,13 @@ export function checkSessionBudget(config: GuardConfig, state: SessionState): Gu
   }
   if (state.toolCallCount >= config.sessionBudget.warnAtToolCalls) {
     const msg = `WARNING: This session has made ${state.toolCallCount} tool calls (budget: ${config.sessionBudget.blockAtToolCalls}). Consider finishing up or starting a new chat for the next task.`;
-    state.warnings.push(`session_budget:${state.toolCallCount}`);
-    return { level: "warn", detector: "session_budget", message: msg };
+    const result = warnOnce(state, "session_budget", {
+      level: "warn",
+      detector: "session_budget",
+      message: msg,
+    });
+    if (result.level === "warn") state.warnings.push(`session_budget:${state.toolCallCount}`);
+    return result;
   }
   return { level: "ok", detector: "session_budget", message: "" };
 }
@@ -661,12 +682,20 @@ export function checkTerminalPolling(
     return { level: "ok", detector: "terminal_polling", message: "" };
 
   state.terminalPollCount++;
+  const blockAt = config.terminalPolling?.blockAfter ?? 15;
+  const warnAt = config.terminalPolling?.warnAfter ?? 10;
 
-  if (state.terminalPollCount >= 10) {
+  if (state.terminalPollCount >= blockAt) {
+    const msg = `BLOCKED: ${state.terminalPollCount} terminal file polls. Use the await tool (AwaitShell) to wait until the command finishes, then read the terminal output once.`;
+    state.blocks.push(`terminal_polling:${state.terminalPollCount}`);
+    return { level: "block", detector: "terminal_polling", message: msg };
+  }
+
+  if (state.terminalPollCount >= warnAt) {
     return warnOnce(state, "terminal_polling", {
       level: "warn",
       detector: "terminal_polling",
-      message: `You have polled terminal output files ${state.terminalPollCount} times. Run long commands blocking with a timeout (e.g. Shell with block_until_ms) and read the result once, instead of polling the terminal file.`,
+      message: `You have polled terminal output files ${state.terminalPollCount} times. Use a blocking wait (AwaitShell) instead of re-reading the terminal file. Further polls will be blocked.`,
     });
   }
 
@@ -757,8 +786,14 @@ export function checkShellFailure(
   }
   if (state.consecutiveShellFailures >= config.repeatedShellFailures.warnAfter) {
     const msg = `WARNING: ${state.consecutiveShellFailures} consecutive shell failures. The command keeps failing. Try a different approach rather than retrying the same command.`;
-    state.warnings.push(`shell_failures:${state.consecutiveShellFailures}`);
-    return { level: "warn", detector: "shell_failures", message: msg };
+    const result = warnOnce(state, "shell_failures", {
+      level: "warn",
+      detector: "shell_failures",
+      message: msg,
+    });
+    if (result.level === "warn")
+      state.warnings.push(`shell_failures:${state.consecutiveShellFailures}`);
+    return result;
   }
   return { level: "ok", detector: "shell_failures", message: "" };
 }
@@ -776,13 +811,23 @@ export function checkLargeOutput(
 
   if (len >= config.largeToolOutput.blockAtChars) {
     const msg = `WARNING: Very large tool output (${Math.round(len / 1000)}K chars). This fills context fast. Use targeted queries or filter output.`;
-    state.warnings.push(`large_output:${len}`);
-    return { level: "warn", detector: "large_output", message: msg };
+    const result = warnOnce(state, "large_output:high", {
+      level: "warn",
+      detector: "large_output",
+      message: msg,
+    });
+    if (result.level === "warn") state.warnings.push(`large_output:${len}`);
+    return result;
   }
   if (len >= config.largeToolOutput.warnAtChars) {
     const msg = `NOTE: Large tool output (${Math.round(len / 1000)}K chars). Consider using more targeted queries to reduce context consumption.`;
-    state.warnings.push(`large_output:${len}`);
-    return { level: "warn", detector: "large_output", message: msg };
+    const result = warnOnce(state, "large_output", {
+      level: "warn",
+      detector: "large_output",
+      message: msg,
+    });
+    if (result.level === "warn") state.warnings.push(`large_output:${len}`);
+    return result;
   }
   return { level: "ok", detector: "large_output", message: "" };
 }
@@ -805,20 +850,36 @@ export function checkContextGrowth(
 
   if (state.compactionCount > config.contextGrowth.maxCompactions) {
     const msg = `WARNING: Context has been compacted ${state.compactionCount} times. This session is very long. Consider starting a new chat with a focused task description and using build_context_bundle.`;
-    state.warnings.push(`context_growth:compactions:${state.compactionCount}`);
-    return { level: "warn", detector: "context_growth", message: msg };
+    const result = warnOnce(state, "context_growth:compactions", {
+      level: "warn",
+      detector: "context_growth",
+      message: msg,
+    });
+    if (result.level === "warn")
+      state.warnings.push(`context_growth:compactions:${state.compactionCount}`);
+    return result;
   }
 
   if (pct !== undefined) {
     if (pct >= config.contextGrowth.blockAtPercent) {
       const msg = `WARNING: Context is ${pct}% full (${tokens?.toLocaleString()} tokens). Compaction imminent. Start a new chat or switch to a cheaper/larger-context model.`;
-      state.warnings.push(`context_growth:${pct}%`);
-      return { level: "warn", detector: "context_growth", message: msg };
+      const result = warnOnce(state, "context_growth:high", {
+        level: "warn",
+        detector: "context_growth",
+        message: msg,
+      });
+      if (result.level === "warn") state.warnings.push(`context_growth:${pct}%`);
+      return result;
     }
     if (pct >= config.contextGrowth.warnAtPercent) {
       const msg = `NOTE: Context is ${pct}% full. Use targeted tool calls to slow context growth.`;
-      state.warnings.push(`context_growth:${pct}%`);
-      return { level: "warn", detector: "context_growth", message: msg };
+      const result = warnOnce(state, "context_growth", {
+        level: "warn",
+        detector: "context_growth",
+        message: msg,
+      });
+      if (result.level === "warn") state.warnings.push(`context_growth:${pct}%`);
+      return result;
     }
   }
 
@@ -972,7 +1033,7 @@ export function resolveProjectFromHookPayload(input: Record<string, unknown>): s
   });
 }
 
-async function main() {
+export async function runGuard(): Promise<void> {
   const raw = await readStdin();
   let input: Record<string, unknown> = {};
   try {
@@ -1042,4 +1103,4 @@ async function main() {
   process.stdout.write(JSON.stringify(response) + "\n");
 }
 
-main();
+if (require.main === module) void runGuard();

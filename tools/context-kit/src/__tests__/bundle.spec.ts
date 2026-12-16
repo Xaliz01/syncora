@@ -228,7 +228,144 @@ describe("build_context_bundle token budget", () => {
     const result = JSON.parse(last.result.content[0].text);
     expect(result.tokenEstimate).toBeLessThanOrEqual(7000);
     expect(result.files.length).toBeGreaterThan(0);
+    expect(result.files.length).toBeLessThanOrEqual(12);
     expect(result.snippets).toBeDefined();
-    expect(result.instruction).toBeDefined();
+    const liveFs = require("fs");
+    const livePath = require("path");
+    for (const [file, snippet] of Object.entries(result.snippets || {})) {
+      expect(snippet).toBe(liveFs.readFileSync(livePath.join(projectRoot, file), "utf-8"));
+    }
+    for (const extra of result.alsoRelevant || []) {
+      expect((result.snippets || {})[extra]).toBeUndefined();
+    }
+    expect(result.instruction).toMatch(/May also be relevant|Full content is included/);
+  });
+});
+
+describe("bundle file cap", () => {
+  it("keeps at most maxFiles and splits core files from path-only extras", () => {
+    const { partitionBundleFiles } = require("../mcp-server");
+    const scored = [
+      ...Array.from({ length: 10 }, (_, i) => ({ file: `core-${i}.ts`, score: 10 })),
+      ...Array.from({ length: 10 }, (_, i) => ({ file: `extra-${i}.ts`, score: 2 })),
+    ];
+    const result = partitionBundleFiles(scored, 12);
+    expect(result.selected).toHaveLength(12);
+    expect(result.core).toHaveLength(10);
+    expect(result.alsoRelevant).toEqual(["extra-0.ts", "extra-1.ts"]);
+    expect(result.trimmedFiles).toBe(8);
+  });
+
+  it("includes full core content when it fits and omits content that does not", () => {
+    const { attachCoreSnippets } = require("../mcp-server");
+    const bundle = { snippets: {} as Record<string, string> };
+    attachCoreSnippets(
+      bundle,
+      ["big.ts", "small.ts"],
+      80,
+      (file: string) => (file === "big.ts" ? "y".repeat(5000) : "small-body"),
+      0,
+    );
+    expect(bundle.snippets["big.ts"]).toBeUndefined();
+    expect(bundle.snippets["small.ts"]).toBe("small-body");
+  });
+
+  it("caps a built bundle and does not snippet path-only files", () => {
+    const fs = require("fs");
+    const os = require("os");
+    const path = require("path");
+    const { buildContextBundle } = require("../mcp-server");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ck-bundle-"));
+    const schemaRel = "persistence/cases/case.schema.ts";
+    const schemaBody = "export class CaseDocument { title: string }\n";
+    fs.mkdirSync(path.dirname(path.join(root, schemaRel)), { recursive: true });
+    fs.writeFileSync(path.join(root, schemaRel), schemaBody);
+
+    const fillers = Array.from({ length: 20 }, (_, i) => ({
+      name: `CaseExtra${i}`,
+      kind: "type",
+      file: `domain/cases/case-extra-${i}.ts`,
+      members: [],
+    }));
+    for (const filler of fillers) {
+      const abs = path.join(root, filler.file);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, `export type ${filler.name} = string;\n`);
+    }
+
+    const map = {
+      modules: [],
+      controllers: [],
+      providers: [{ name: "CasesService", file: "domain/cases/cases.service.ts", kind: "service" }],
+      schemas: [
+        {
+          name: "CaseDocument",
+          collection: "cases",
+          file: schemaRel,
+          fields: [{ name: "title", type: "string" }],
+        },
+      ],
+      sharedTypes: [
+        { name: "BookcaseNote", kind: "type", file: "notes/bookcase.ts", members: [] },
+        ...fillers,
+      ],
+    };
+    fs.mkdirSync(path.join(root, "domain/cases"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "domain/cases/cases.service.ts"),
+      "export class CasesService {}\n",
+    );
+    fs.mkdirSync(path.join(root, "notes"), { recursive: true });
+    fs.writeFileSync(path.join(root, "notes/bookcase.ts"), "export type BookcaseNote = string;\n");
+
+    const result = buildContextBundle(map, root, {
+      task: "ajouter un champ à l'entité Cases",
+      maxFiles: 12,
+      tokenBudget: 7000,
+    });
+
+    expect(result.files.length).toBeLessThanOrEqual(12);
+    expect(result.files).toContain(schemaRel);
+    expect(result.snippets[schemaRel]).toBe(schemaBody);
+    for (const extra of result.alsoRelevant) {
+      expect(result.snippets[extra]).toBeUndefined();
+    }
+    expect(result.tokenEstimate).toBeLessThanOrEqual(7000);
+    expect(result.instruction).toContain("May also be relevant");
+  });
+
+  it("writes a trace event for every MCP tool", () => {
+    const fs = require("fs");
+    const os = require("os");
+    const path = require("path");
+    const { traceMcpTool } = require("../mcp-server");
+    const { tokenUsagePath } = require("../project");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ck-trace-"));
+    traceMcpTool(root, "get_schema", { name: "Case" }, { name: "Case" });
+    traceMcpTool(root, "get_dto", { name: "CaseStatus" }, { name: "CaseStatus" });
+    traceMcpTool(
+      root,
+      "build_context_bundle",
+      { task: "edit cases" },
+      { files: ["a.ts"], tokenEstimate: 10 },
+    );
+    const lines = fs
+      .readFileSync(tokenUsagePath(root), "utf-8")
+      .trim()
+      .split("\n")
+      .map((line: string) => JSON.parse(line));
+    expect(lines.map((line: { toolName: string }) => line.toolName)).toEqual([
+      "get_schema",
+      "get_dto",
+      "build_context_bundle",
+    ]);
+    expect(lines.every((line: { event: string }) => line.event === "mcp")).toBe(true);
+    const marker = JSON.parse(
+      fs.readFileSync(
+        path.join(root, ".context-kit", "guard-state", "bundle-served.json"),
+        "utf-8",
+      ),
+    );
+    expect(marker.files).toEqual(["a.ts"]);
   });
 });

@@ -92,7 +92,7 @@ export function appendRecord(record: TokenRecord, filePath: string): void {
   fs.appendFileSync(filePath, JSON.stringify(record) + "\n");
 }
 
-async function main() {
+export async function runTokenHook(): Promise<void> {
   const raw = await readStdin();
   let input: Record<string, unknown> = {};
   try {
@@ -118,4 +118,4 @@ async function main() {
   process.stdout.write("{}\n");
 }
 
-main();
+if (require.main === module) void runTokenHook();
