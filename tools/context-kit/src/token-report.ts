@@ -183,6 +183,8 @@ interface ConvSummary {
   readsInBundle: number;
   readsOutBundle: number;
   bundleFiles: Set<string>;
+  readStreak: Record<string, number>;
+  maxUnchangedReads: Record<string, number>;
 }
 
 interface DaySummary {
@@ -333,8 +335,33 @@ export function prepareUsageRecords(records: AnyRecord[]): AnyRecord[] {
     });
 }
 
+function isReadTool(name: string | null | undefined): boolean {
+  const tool = (name || "").toLowerCase();
+  return tool === "read" || tool === "read_file";
+}
+
+function isWriteTool(name: string | null | undefined): boolean {
+  const tool = (name || "").toLowerCase();
+  return (
+    tool === "write" ||
+    tool === "strreplace" ||
+    tool === "edit" ||
+    tool === "editnotebook" ||
+    tool === "delete" ||
+    tool === "search_replace"
+  );
+}
+
 export function summarize(records: AnyRecord[]): Summary {
   records = prepareUsageRecords(records);
+  const bundleFilesByConv = new Map<string, Set<string>>();
+  for (const record of records) {
+    if (record.event !== "mcp" || !record.toolName?.includes("build_context_bundle")) continue;
+    const conv = conversationIdOf(record);
+    const files = bundleFilesByConv.get(conv) || new Set<string>();
+    for (const file of record.files || []) files.add(file);
+    bundleFilesByConv.set(conv, files);
+  }
   const s: Summary = {
     totalEvents: records.length,
     totalToolCalls: 0,
@@ -379,6 +406,8 @@ export function summarize(records: AnyRecord[]): Summary {
         readsInBundle: 0,
         readsOutBundle: 0,
         bundleFiles: new Set(),
+        readStreak: {},
+        maxUnchangedReads: {},
       });
     }
     const ce = s.byConversation.get(conv)!;
@@ -398,7 +427,10 @@ export function summarize(records: AnyRecord[]): Summary {
       const tn = r.toolName || "unknown";
       s.totalToolBreakdown[tn] = (s.totalToolBreakdown[tn] || 0) + 1;
       ce.toolBreakdown[tn] = (ce.toolBreakdown[tn] || 0) + 1;
-      if (r.filePath) {
+      if (r.filePath && isWriteTool(tn)) {
+        ce.readStreak[r.filePath] = 0;
+      }
+      if (r.filePath && isReadTool(tn)) {
         const isTermPoll = /[/\\]\.cursor[/\\]projects[/\\][^/\\]+[/\\]terminals[/\\]/.test(
           r.filePath,
         );
@@ -406,6 +438,21 @@ export function summarize(records: AnyRecord[]): Summary {
           ce.terminalPollReads++;
         } else {
           ce.fileReadCounts[r.filePath] = (ce.fileReadCounts[r.filePath] || 0) + 1;
+          ce.readStreak[r.filePath] = (ce.readStreak[r.filePath] || 0) + 1;
+          ce.maxUnchangedReads[r.filePath] = Math.max(
+            ce.maxUnchangedReads[r.filePath] || 0,
+            ce.readStreak[r.filePath],
+          );
+          const knownBundle = bundleFilesByConv.get(conv);
+          if (knownBundle && knownBundle.size > 0) {
+            for (const file of knownBundle) ce.bundleFiles.add(file);
+            if (
+              knownBundle.has(r.filePath) ||
+              Array.from(knownBundle).some((file) => r.filePath!.endsWith(file))
+            )
+              ce.readsInBundle++;
+            else ce.readsOutBundle++;
+          }
         }
       }
       if (
@@ -414,14 +461,6 @@ export function summarize(records: AnyRecord[]): Summary {
         tn.includes("context-kit")
       )
         ce.bundleUsed = true;
-      if (r.filePath && ce.bundleFiles.size > 0) {
-        if (
-          ce.bundleFiles.has(r.filePath) ||
-          Array.from(ce.bundleFiles).some((bf) => r.filePath!.endsWith(bf))
-        )
-          ce.readsInBundle++;
-        else ce.readsOutBundle++;
-      }
     }
 
     if (event === "preCompact") {
@@ -488,6 +527,27 @@ export function summarize(records: AnyRecord[]): Summary {
       s.warnings.push(`⚠ "${convId}" was blocked ${ce.guardBlocks}x by guard.`);
     if (!ce.bundleUsed && ce.toolCalls > 10)
       s.warnings.push(`⚠ "${convId}" did NOT use build_context_bundle.`);
+    const unchanged = Object.entries(ce.maxUnchangedReads)
+      .filter(([, count]) => count >= 3)
+      .sort((a, b) => b[1] - a[1]);
+    if (unchanged.length > 0) {
+      const listed = unchanged
+        .slice(0, 5)
+        .map(([file, count]) => `${file.split("/").pop()}(${count}x)`)
+        .join(", ");
+      s.warnings.push(`⚠ "${convId}" re-read unchanged files: ${listed}.`);
+    }
+    const extraReads = Object.values(ce.maxUnchangedReads).reduce(
+      (sum, count) => sum + Math.max(0, count - 1),
+      0,
+    );
+    if (unchanged.length === 0 && extraReads >= 8)
+      s.warnings.push(`⚠ "${convId}" re-read files ${extraReads} extra times.`);
+    if (ce.bundleUsed && ce.readsOutBundle >= 8 && ce.readsOutBundle > ce.readsInBundle * 2) {
+      s.warnings.push(
+        `⚠ "${convId}" read mostly outside the bundle (${ce.readsInBundle} in / ${ce.readsOutBundle} out).`,
+      );
+    }
   }
 
   return s;

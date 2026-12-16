@@ -17,6 +17,17 @@ describe("extractKeywords", () => {
     expect(kw).not.toContain("entité");
   });
 
+  it("ignores layer words and punctuation so the entity name remains", () => {
+    const kw = extractKeywords(
+      "add a field to widgets: schema, mapper, service, port, shared type, frontend api",
+    );
+    expect(kw).toContain("widget");
+    expect(kw).not.toContain("schema");
+    expect(kw).not.toContain("mapper");
+    expect(kw).not.toContain("service");
+    expect(kw).not.toContain("frontend");
+  });
+
   it("filters English stopwords and task verbs", () => {
     const kw = extractKeywords("add a new field to the customer entity");
     expect(kw).not.toContain("add");
@@ -367,5 +378,165 @@ describe("bundle file cap", () => {
       ),
     );
     expect(marker.files).toEqual(["a.ts"]);
+  });
+});
+
+describe("vertical slice", () => {
+  const SLICE = [
+    "persistence/widgets/widget.schema.ts",
+    "domain/widgets/widgets.service.ts",
+    "domain/widgets/mappers/widget.mapper.ts",
+    "domain/widgets/ports/widgets.service.port.ts",
+    "domain/ports/widgets.service.port.ts",
+    "packages/shared/src/widget.ts",
+    "apps/frontend/lib/widgets.api.ts",
+    "domain/widgets/__tests__/widget.spec.ts",
+  ];
+
+  function fixture(): { root: string; map: any } {
+    const fs = require("fs");
+    const os = require("os");
+    const path = require("path");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ck-slice-"));
+    const files: Record<string, string> = {
+      "persistence/widgets/widget.schema.ts": "export class WidgetDocument {}\n",
+      "domain/widgets/widgets.service.ts": [
+        'import { WidgetDocument } from "../../persistence/widgets/widget.schema";',
+        'import { toWidgetResponse } from "./mappers/widget.mapper";',
+        'import { AbstractWidgetsService } from "./ports/widgets.service.port";',
+        'import type { WidgetResponse } from "@example/shared";',
+        "export class WidgetsService {}",
+        "",
+      ].join("\n"),
+      "domain/widgets/mappers/widget.mapper.ts":
+        'import type { WidgetResponse } from "@example/shared";\nexport function toWidgetResponse(): WidgetResponse { return {}; }\n',
+      "domain/widgets/ports/widgets.service.port.ts":
+        "export abstract class AbstractWidgetsService {}\n",
+      "domain/ports/widgets.service.port.ts": "export abstract class AbstractWidgetsGateway {}\n",
+      "packages/shared/src/widget.ts": "export interface WidgetResponse { id: string }\n",
+      "apps/frontend/lib/widgets.api.ts":
+        'import type { WidgetResponse } from "@example/shared";\nexport function getWidget(): Promise<WidgetResponse> { return Promise.resolve({ id: "1" }); }\n',
+      "domain/widgets/__tests__/widget.spec.ts":
+        'import { WidgetsService } from "../widgets.service";\ntest("widget", () => { void WidgetsService; });\n',
+      "persistence/other/other.schema.ts": "export class OtherDocument {}\n",
+      "domain/ports/other.service.port.ts": "export abstract class AbstractOtherService {}\n",
+    };
+    for (const [rel, body] of Object.entries(files)) {
+      const abs = path.join(root, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, body);
+    }
+    const otherPorts = Array.from({ length: 12 }, (_, i) => ({
+      name: `AbstractOther${i}Service`,
+      file: `domain/ports/other-${i}.service.port.ts`,
+      kind: "port",
+    }));
+    const map = {
+      modules: [],
+      controllers: [],
+      providers: [
+        { name: "WidgetsService", file: "domain/widgets/widgets.service.ts", kind: "service" },
+        {
+          name: "toWidgetResponse",
+          file: "domain/widgets/mappers/widget.mapper.ts",
+          kind: "mapper",
+        },
+        {
+          name: "AbstractWidgetsService",
+          file: "domain/widgets/ports/widgets.service.port.ts",
+          kind: "port",
+        },
+        {
+          name: "AbstractWidgetsGateway",
+          file: "domain/ports/widgets.service.port.ts",
+          kind: "port",
+        },
+        { name: "OtherService", file: "domain/other/other.service.ts", kind: "service" },
+        ...otherPorts,
+      ],
+      schemas: [
+        {
+          name: "WidgetDocument",
+          collection: "widgets",
+          file: "persistence/widgets/widget.schema.ts",
+          fields: [{ name: "id", type: "string" }],
+        },
+        {
+          name: "OtherDocument",
+          collection: "others",
+          file: "persistence/other/other.schema.ts",
+          fields: [{ name: "id", type: "string" }],
+        },
+      ],
+      sharedTypes: [
+        {
+          name: "WidgetResponse",
+          kind: "interface",
+          file: "packages/shared/src/widget.ts",
+          members: ["id"],
+        },
+        {
+          name: "WidgetClient",
+          kind: "interface",
+          file: "apps/frontend/lib/widgets.api.ts",
+          members: [],
+        },
+      ],
+    };
+    return { root, map };
+  }
+
+  it("includes the schema, service, mapper, port, shared type, api client, and closest spec", () => {
+    const { buildContextBundle } = require("../mcp-server");
+    const { root, map } = fixture();
+    const result = buildContextBundle(map, root, {
+      task: "add a field to widgets",
+      maxFiles: 12,
+      tokenBudget: 7000,
+    });
+    for (const file of SLICE) expect(result.files).toContain(file);
+    expect(result.files.some((file: string) => file.includes("other"))).toBe(false);
+    expect(result.files.length).toBeLessThanOrEqual(12);
+    require("fs").rmSync(root, { recursive: true, force: true });
+  });
+
+  it("keeps the same slice when the query names layers", () => {
+    const { buildContextBundle } = require("../mcp-server");
+    const { root, map } = fixture();
+    const result = buildContextBundle(map, root, {
+      task: "add a field to widgets: schema, mapper, service, port, shared type, frontend api",
+      maxFiles: 12,
+      tokenBudget: 7000,
+    });
+    for (const file of SLICE) expect(result.files).toContain(file);
+    expect(result.matchedKeywords).toEqual(["widget"]);
+    require("fs").rmSync(root, { recursive: true, force: true });
+  });
+
+  it("covers the edited slice for an intervention field in this repo", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const projectRoot = path.resolve(__dirname, "../../../..");
+    const mapPath = path.join(projectRoot, ".context-kit", "repo-map.json");
+    if (!fs.existsSync(mapPath)) return;
+    const { buildContextBundle } = require("../mcp-server");
+    const map = JSON.parse(fs.readFileSync(mapPath, "utf-8"));
+    const targets = [
+      "apps/frontend/lib/cases.api.ts",
+      "packages/shared/src/case.ts",
+      "services/api/src/domain/cases/interventions.service.ts",
+      "services/api/src/domain/cases/mappers/intervention.mapper.ts",
+      "services/api/src/domain/ports/cases.service.port.ts",
+      "services/api/src/persistence/cases/intervention.schema.ts",
+    ];
+    const result = buildContextBundle(map, projectRoot, {
+      task: "add a field to interventions: schema, mapper, service, port, shared type, frontend api",
+      maxFiles: 12,
+      tokenBudget: 7000,
+    });
+    const missing = targets.filter((file) => !result.files.includes(file));
+    expect(missing).toEqual([]);
+    expect(result.files.length).toBeLessThanOrEqual(12);
+    expect(result.tokenEstimate).toBeLessThanOrEqual(7000);
   });
 });

@@ -100,4 +100,70 @@ describe("MCP report dedupe and attribution", () => {
     expect(summary.byConversation.get("c1")?.bundleFileCount).toBe(4);
     expect(summary.byConversation.has("unknown")).toBe(false);
   });
+
+  it("flags unchanged re-reads and reads that miss the bundle", () => {
+    const reads = Array.from({ length: 3 }, (_, index) => ({
+      timestamp: `2026-12-16T10:00:${String(index).padStart(2, "0")}.000Z`,
+      event: "postToolUse",
+      conversationId: "c1",
+      toolName: "Read",
+      filePath: "domain/widgets/widgets.service.ts",
+    }));
+    const outside = Array.from({ length: 8 }, (_, index) => ({
+      timestamp: `2026-12-16T10:01:${String(index).padStart(2, "0")}.000Z`,
+      event: "postToolUse",
+      conversationId: "c1",
+      toolName: "Read",
+      filePath: `notes/other-${index}.ts`,
+    }));
+    const summary = summarize([
+      {
+        timestamp: "2026-12-16T09:59:00.000Z",
+        event: "mcp",
+        conversationId: "c1",
+        toolName: "build_context_bundle",
+        fileCount: 2,
+        tokenEstimate: 100,
+        files: ["domain/widgets/widgets.service.ts", "packages/shared/src/widget.ts"],
+      },
+      ...reads,
+      ...outside,
+    ]);
+    expect(summary.warnings.some((warning) => warning.includes("re-read unchanged"))).toBe(true);
+    expect(summary.warnings.some((warning) => warning.includes("outside the bundle"))).toBe(true);
+  });
+
+  it("does not flag a file that was written before the third read", () => {
+    const summary = summarize([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath: "a.ts",
+      },
+      {
+        timestamp: "2026-12-16T10:00:01.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Write",
+        filePath: "a.ts",
+      },
+      {
+        timestamp: "2026-12-16T10:00:02.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath: "a.ts",
+      },
+      {
+        timestamp: "2026-12-16T10:00:03.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath: "a.ts",
+      },
+    ]);
+    expect(summary.warnings.some((warning) => warning.includes("re-read unchanged"))).toBe(false);
+  });
 });

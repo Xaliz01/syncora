@@ -238,6 +238,21 @@ const STOP_WORDS = new Set([
   "data",
   "type",
   "name",
+  "schema",
+  "mapper",
+  "service",
+  "port",
+  "shared",
+  "frontend",
+  "controller",
+  "dto",
+  "client",
+  "module",
+  "spec",
+  "persistence",
+  "domain",
+  "backend",
+  "layer",
   "each",
   "into",
   "also",
@@ -289,10 +304,194 @@ export function extractKeywords(task: string): string[] {
   return task
     .toLowerCase()
     .replace(FRENCH_ELISION, " ")
-    .split(/[\s,;.!?()«»"'`]+/)
+    .split(/[\s,;:.!?()«»"'`/\\]+/)
     .map((w) => w.replace(/^[ldjnsmcq]'/, ""))
     .map((w) => w.replace(/s$/, ""))
     .filter((w) => w.length > 2 && !STOP_WORDS.has(w));
+}
+
+export const ROLE_DIRS = new Set([
+  "src",
+  "lib",
+  "dist",
+  "apps",
+  "app",
+  "packages",
+  "services",
+  "api",
+  "domain",
+  "persistence",
+  "presentation",
+  "http",
+  "ports",
+  "mappers",
+  "shared",
+  "frontend",
+  "backend",
+  "tests",
+  "test",
+  "e2e",
+  "__tests__",
+  "node_modules",
+]);
+
+export function fileStem(filePath: string): string {
+  let name = path
+    .basename(filePath)
+    .toLowerCase()
+    .replace(/\.(tsx|ts|jsx|js|mjs|cjs)$/, "");
+  name = name.replace(/\.(spec|test)$/, "");
+  const role =
+    /\.(service\.port|gateway|service|schema|mapper|controller|module|api|port|guard|listener|scheduler|repository)$/;
+  for (let i = 0; i < 4 && role.test(name); i++) name = name.replace(role, "");
+  if (name.length > 3 && name.endsWith("s") && !name.endsWith("ss")) name = name.slice(0, -1);
+  return name;
+}
+
+function featureKeys(filePath: string): string[] {
+  const keys = new Set<string>();
+  for (const part of filePath.split(/[/\\]/).slice(0, -1)) {
+    const stem = fileStem(part);
+    if (stem.length < 3 || ROLE_DIRS.has(part.toLowerCase()) || ROLE_DIRS.has(stem)) continue;
+    keys.add(stem);
+  }
+  return [...keys];
+}
+
+function collectMapFiles(map: any): string[] {
+  const files = new Set<string>();
+  for (const list of [map.schemas, map.providers, map.controllers, map.sharedTypes, map.modules]) {
+    for (const item of list || []) if (item?.file) files.add(item.file);
+  }
+  return [...files];
+}
+
+function parseImportClauses(source: string): { spec: string; names: string[] }[] {
+  const found: { spec: string; names: string[] }[] = [];
+  const re = /import\s+(?:type\s+)?([\s\S]*?)\s+from\s+["']([^"']+)["']/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source))) {
+    const clause = match[1].replace(/\s+/g, " ");
+    const names = clause
+      .replace(/\{|\}/g, " ")
+      .split(/[,\s]+/)
+      .map((part) => part.split(":").pop() || "")
+      .filter((part) => /^[A-Z]/.test(part));
+    found.push({ spec: match[2], names });
+  }
+  return found;
+}
+
+function resolveRelativeImport(fromFile: string, spec: string, known: Set<string>): string | null {
+  if (!spec.startsWith(".")) return null;
+  const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), spec));
+  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`];
+  return candidates.find((candidate) => known.has(candidate)) || null;
+}
+
+function closestSpec(root: string, anchors: string[]): string | null {
+  const basenames = anchors.map((file) => path.basename(file).replace(/\.tsx?$/, ""));
+  let best: { file: string; depth: number } | null = null;
+  const seen = new Set<string>();
+  for (const rel of anchors) {
+    const dir = path.dirname(path.join(root, rel));
+    const places = [dir, path.join(dir, "__tests__"), path.join(path.dirname(dir), "__tests__")];
+    for (const place of places) {
+      if (!fs.existsSync(place)) continue;
+      let names: string[] = [];
+      try {
+        names = fs.readdirSync(place);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!name.endsWith(".spec.ts") && !name.endsWith(".test.ts")) continue;
+        const abs = path.join(place, name);
+        if (seen.has(abs)) continue;
+        seen.add(abs);
+        let text = "";
+        try {
+          text = fs.readFileSync(abs, "utf-8");
+        } catch {
+          continue;
+        }
+        if (!basenames.some((base) => text.includes(base))) continue;
+        const relSpec = path.relative(root, abs).split(path.sep).join("/");
+        const depth = relSpec.split("/").length;
+        if (!best || depth < best.depth) best = { file: relSpec, depth };
+      }
+    }
+  }
+  return best?.file || null;
+}
+
+/**
+ * Pull the vertical slice of the best-matching entity ahead of loose prefix hits:
+ * same filename stem across layers, one import hop, the feature's api/port/shared
+ * file, and the closest spec that imports the slice.
+ */
+export function expandVerticalSlice(
+  scored: ScoredFile[],
+  map: any,
+  root: string,
+  keywords: string[],
+): void {
+  const known = new Set(collectMapFiles(map));
+  const keywordStems = new Set(keywords.map((kw) => fileStem(kw)));
+  const anchors = scored.filter(
+    (entry) => entry.score >= 5 && keywordStems.has(fileStem(entry.file)),
+  );
+  if (anchors.length === 0) return;
+
+  const stems = new Set(anchors.map((entry) => fileStem(entry.file)));
+  const features = new Set<string>();
+  for (const entry of anchors) for (const key of featureKeys(entry.file)) features.add(key);
+
+  const boost = (file: string, score: number, source: string) => {
+    if (!file || file.includes("..")) return;
+    scored.push({ file, score, source });
+    known.add(file);
+  };
+
+  for (const file of known) {
+    const stem = fileStem(file);
+    const base = path.basename(file).toLowerCase();
+    if (stems.has(stem)) {
+      boost(file, 9, `slice:${stem}`);
+      continue;
+    }
+    const isPort = base.includes(".port.") || base.endsWith(".port.ts");
+    const isApi = base.endsWith(".api.ts");
+    const isShared = file.includes("/shared/");
+    if ((isPort || isApi || isShared) && features.has(stem)) boost(file, 8, `feature:${stem}`);
+  }
+
+  const importedNames = new Set<string>();
+  const sliceFiles = scored.filter((entry) => entry.score >= 8).map((entry) => entry.file);
+  for (const file of sliceFiles.slice(0, 24)) {
+    const abs = path.join(root, file);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+    let source = "";
+    try {
+      source = fs.readFileSync(abs, "utf-8");
+    } catch {
+      continue;
+    }
+    for (const clause of parseImportClauses(source)) {
+      for (const name of clause.names) importedNames.add(name);
+      const resolved = resolveRelativeImport(file, clause.spec, known);
+      if (resolved && stems.has(fileStem(resolved))) boost(resolved, 9, `import:${resolved}`);
+    }
+  }
+  for (const shared of map.sharedTypes || []) {
+    if (!importedNames.has(shared.name)) continue;
+    const typeName = String(shared.name).toLowerCase();
+    const aboutAnchor = [...stems].some((stem) => stem.length >= 3 && typeName.includes(stem));
+    if (aboutAnchor) boost(shared.file, 9, `type:${shared.name}`);
+  }
+
+  const spec = closestSpec(root, [...new Set(anchors.map((entry) => entry.file))].slice(0, 12));
+  if (spec) boost(spec, 8, `spec:${spec}`);
 }
 
 export const DEFAULT_BUNDLE_TOKEN_BUDGET = 7000;
@@ -643,38 +842,6 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
         if (sc > 0) scored.push({ file: t.file, score: sc, source: `type:${t.name}` });
       }
 
-      const coreFiles = new Set(scored.filter((e) => e.score >= 5).map((e) => e.file));
-      for (const p of map.providers) {
-        if (coreFiles.has(p.file)) continue;
-        const fp = p.file.toLowerCase();
-        const isChainFile =
-          fp.includes("/ports/") ||
-          fp.includes(".port.") ||
-          fp.endsWith(".api.ts") ||
-          fp.includes("/mappers/");
-        if (isChainFile) {
-          const dir = path.dirname(fp);
-          if (
-            scored.some(
-              (e) =>
-                e.score >= 5 &&
-                path.dirname(e.file.toLowerCase()).startsWith(dir.replace(/\/ports$/, "")),
-            )
-          ) {
-            scored.push({ file: p.file, score: 8, source: `chain:${p.name}` });
-          }
-        }
-      }
-      for (const t of map.sharedTypes) {
-        if (coreFiles.has(t.file)) continue;
-        for (const kw of keywords) {
-          if (t.file.toLowerCase().includes(kw) && t.file.endsWith(".ts")) {
-            scored.push({ file: t.file, score: 6, source: `shared:${t.name}` });
-            break;
-          }
-        }
-      }
-
       const coreDirs = new Set<string>();
       for (const e of scored) {
         if (e.score >= 5) {
@@ -694,6 +861,8 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
           }
         }
       }
+
+      expandVerticalSlice(scored, map, root, keywords);
 
       scored.sort((a, b) => b.score - a.score);
 

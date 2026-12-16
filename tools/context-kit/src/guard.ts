@@ -104,6 +104,7 @@ export interface SessionState {
   bundleServed: boolean;
   bundleFiles: string[];
   filesRead: Record<string, number>;
+  fileSignatures: Record<string, string>;
   warnedFlags: Record<string, boolean>;
   recentCalls: RecentCall[];
   pendingToolUseIds: Record<string, string>;
@@ -221,6 +222,7 @@ export function loadState(conversationId: string, projectRoot?: string): Session
         bundleServed: loaded.bundleServed || false,
         bundleFiles: loaded.bundleFiles || [],
         filesRead: loaded.filesRead || {},
+        fileSignatures: loaded.fileSignatures || {},
         warnedFlags: loaded.warnedFlags || {},
         recentCalls: loaded.recentCalls || [],
         pendingToolUseIds: loaded.pendingToolUseIds || {},
@@ -249,6 +251,7 @@ function freshState(conversationId: string): SessionState {
     bundleServed: false,
     bundleFiles: [],
     filesRead: {},
+    fileSignatures: {},
     warnedFlags: {},
     recentCalls: [],
     pendingToolUseIds: {},
@@ -593,6 +596,15 @@ function warnOnce(state: SessionState, flag: string, result: GuardResult): Guard
   return result;
 }
 
+const WRITE_TOOLS = new Set([
+  "write",
+  "strreplace",
+  "edit",
+  "editnotebook",
+  "delete",
+  "search_replace",
+]);
+
 const READ_GREP_TOOLS = new Set([
   "read",
   "read_file",
@@ -702,6 +714,45 @@ export function checkTerminalPolling(
   return { level: "ok", detector: "terminal_polling", message: "" };
 }
 
+export function noteFileModified(state: SessionState, filePath: string): void {
+  if (!filePath || filePath.endsWith("/")) return;
+  state.filesRead[filePath] = 0;
+  state.fileSignatures = state.fileSignatures || {};
+  delete state.fileSignatures[filePath];
+}
+
+function fileSignature(filePath: string): string {
+  try {
+    const stat = fs.statSync(filePath);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+function noteUnchangedRead(
+  config: GuardConfig,
+  state: SessionState,
+  filePath: string,
+): GuardResult {
+  state.fileSignatures = state.fileSignatures || {};
+  const signature = fileSignature(filePath);
+  if (state.fileSignatures[filePath] && state.fileSignatures[filePath] !== signature) {
+    state.filesRead[filePath] = 0;
+  }
+  state.fileSignatures[filePath] = signature;
+  state.filesRead[filePath] = (state.filesRead[filePath] || 0) + 1;
+  const readCount = state.filesRead[filePath];
+  if (readCount >= config.explorationBudget.warnRepeatedFileReads) {
+    return warnOnce(state, `unchanged-reread:${filePath}`, {
+      level: "warn",
+      detector: "exploration_budget",
+      message: `You have read ${filePath} ${readCount} times and it has not changed. Reuse the content you already have instead of reading it again.`,
+    });
+  }
+  return { level: "ok", detector: "exploration_budget", message: "" };
+}
+
 export function checkExplorationBudget(
   config: GuardConfig,
   state: SessionState,
@@ -720,6 +771,16 @@ export function checkExplorationBudget(
   if (isTerminalPollPath(filePath))
     return { level: "ok", detector: "exploration_budget", message: "" };
 
+  const isFileRead =
+    (toolName === "read" || toolName === "read_file") &&
+    !!filePath &&
+    !filePath.endsWith("/") &&
+    filePath.includes(".");
+  if (isFileRead) {
+    const reread = noteUnchangedRead(config, state, filePath);
+    if (reread.level !== "ok") return reread;
+  }
+
   if (filePath && state.bundleFiles.length > 0) {
     const isBundleFile = state.bundleFiles.some(
       (bf) => filePath.endsWith(bf) || filePath.includes(bf),
@@ -728,18 +789,6 @@ export function checkExplorationBudget(
   }
 
   state.readGrepCount++;
-  if (filePath && !filePath.endsWith("/") && filePath.includes(".")) {
-    state.filesRead[filePath] = (state.filesRead[filePath] || 0) + 1;
-    const readCount = state.filesRead[filePath];
-    if (readCount >= config.explorationBudget.warnRepeatedFileReads) {
-      const flag = `reread:${filePath}`;
-      return warnOnce(state, flag, {
-        level: "warn",
-        detector: "exploration_budget",
-        message: `You have read ${filePath} ${readCount} times. Avoid re-reading the same file — keep the content from your first read.`,
-      });
-    }
-  }
 
   if (state.bundleServed) {
     const threshold = config.explorationBudget.warnAtReads;
@@ -925,6 +974,13 @@ export function handlePreToolUse(
   input: Record<string, unknown>,
   projectRoot?: string,
 ): Record<string, unknown> {
+  const toolName = ((input.tool_name as string) || "").toLowerCase();
+  if (WRITE_TOOLS.has(toolName)) {
+    const ti = input.tool_input as Record<string, unknown> | undefined;
+    const edited = (ti?.path as string) || (ti?.file_path as string) || "";
+    if (edited) noteFileModified(state, edited);
+  }
+
   const results: GuardResult[] = [];
   results.push(checkTerminalPolling(config, state, input));
   results.push(checkBundleFirst(config, state, input, projectRoot));

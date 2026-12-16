@@ -27,6 +27,7 @@ import {
   checkExplorationBudget,
   checkTerminalPolling,
   isTerminalPollPath,
+  noteFileModified,
 } from "../guard";
 import * as fs from "fs";
 import * as path from "path";
@@ -77,6 +78,7 @@ function freshState(overrides?: Partial<SessionState>): SessionState {
     bundleServed: false,
     bundleFiles: [],
     filesRead: {},
+    fileSignatures: {},
     warnedFlags: {},
     recentCalls: [],
     pendingToolUseIds: {},
@@ -1055,6 +1057,57 @@ describe("checkExplorationBudget", () => {
     for (let i = 0; i < 5; i++)
       checkExplorationBudget(cfg, state, { tool_name: "Read", tool_input: { path: "/project/" } });
     expect(state.filesRead["/project/"]).toBeUndefined();
+  });
+
+  it("warns once on the third unchanged read, including a bundle file", () => {
+    const cfg = freshConfig();
+    const state = freshState({
+      bundleServed: true,
+      bundleFiles: ["domain/widgets/widgets.service.ts"],
+    });
+    const input = {
+      tool_name: "Read",
+      tool_input: { path: "/repo/domain/widgets/widgets.service.ts" },
+    };
+    expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
+    expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
+    const warned = checkExplorationBudget(cfg, state, input);
+    expect(warned.level).toBe("warn");
+    expect(warned.message).toContain("has not changed");
+    expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
+    expect(state.readGrepCount).toBe(0);
+  });
+
+  it("allows a re-read after the file is written", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    const filePath = "/repo/domain/widgets/widgets.service.ts";
+    const input = { tool_name: "Read", tool_input: { path: filePath } };
+    checkExplorationBudget(cfg, state, input);
+    checkExplorationBudget(cfg, state, input);
+    noteFileModified(state, filePath);
+    expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
+    expect(state.filesRead[filePath]).toBe(1);
+  });
+
+  it("resets the unchanged count when the file content changes", () => {
+    const fs = require("fs");
+    const os = require("os");
+    const path = require("path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ck-reread-"));
+    const filePath = path.join(dir, "widget.ts");
+    fs.writeFileSync(filePath, "export const value = 1;\n");
+    const cfg = freshConfig();
+    const state = freshState();
+    const input = { tool_name: "Read", tool_input: { path: filePath } };
+    checkExplorationBudget(cfg, state, input);
+    checkExplorationBudget(cfg, state, input);
+    fs.writeFileSync(filePath, "export const value = 2;\n");
+    const bumped = fs.statSync(filePath);
+    fs.utimesSync(filePath, bumped.atime, new Date(Date.now() + 2000));
+    expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
+    expect(state.filesRead[filePath]).toBe(1);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it("excludes terminal poll files from exploration count", () => {
