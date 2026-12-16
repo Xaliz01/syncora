@@ -12,6 +12,7 @@ import * as path from "path";
 import {
   resolveProjectRoot,
   extractPathsFromPayload,
+  extractMcpToolIdentity,
   tokenUsagePath,
   ensureDataDir,
 } from "./project";
@@ -57,6 +58,11 @@ function extractFilePath(input: Record<string, unknown>): string | null {
 }
 
 export function buildRecord(input: Record<string, unknown>): TokenRecord {
+  const mcp = extractMcpToolIdentity(input);
+  const rawToolName = (input.tool_name as string) || null;
+  const resolvedToolName =
+    mcp.toolName && mcp.toolName !== rawToolName?.toLowerCase() ? mcp.toolName : rawToolName;
+
   return {
     timestamp: new Date().toISOString(),
     event: (input.hook_event_name as string) || "unknown",
@@ -71,12 +77,13 @@ export function buildRecord(input: Record<string, unknown>): TokenRecord {
     outputTokens: typeof input.output_tokens === "number" ? input.output_tokens : null,
     cacheReadTokens: typeof input.cache_read_tokens === "number" ? input.cache_read_tokens : null,
     status: typeof input.status === "string" ? input.status : null,
-    toolName: typeof input.tool_name === "string" ? input.tool_name : null,
+    toolName: resolvedToolName,
     toolDuration: typeof input.duration === "number" ? input.duration : null,
     messageCount: typeof input.message_count === "number" ? input.message_count : null,
     loopCount: typeof input.loop_count === "number" ? input.loop_count : null,
     filePath: extractFilePath(input),
-    mcpServerName: typeof input.mcp_server_name === "string" ? input.mcp_server_name : null,
+    mcpServerName:
+      mcp.serverName || (typeof input.mcp_server_name === "string" ? input.mcp_server_name : null),
   };
 }
 

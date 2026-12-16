@@ -269,7 +269,11 @@ function summarize(records: AnyRecord[]): Summary {
           ce.fileReadCounts[r.filePath] = (ce.fileReadCounts[r.filePath] || 0) + 1;
         }
       }
-      if (r.mcpServerName?.includes("context-kit") || tn.includes("build_context_bundle"))
+      if (
+        tn.includes("build_context_bundle") ||
+        r.mcpServerName?.includes("context-kit") ||
+        tn.includes("context-kit")
+      )
         ce.bundleUsed = true;
     }
 

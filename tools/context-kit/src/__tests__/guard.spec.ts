@@ -853,11 +853,35 @@ describe("checkBundleFirst", () => {
     expect(r.message).toContain("build_context_bundle");
   });
 
-  it("marks bundleServed when MCP bundle tool is called", () => {
+  it("marks bundleServed when MCP bundle tool is called directly", () => {
     const cfg = freshConfig();
     const state = freshState();
     checkBundleFirst(cfg, state, { tool_name: "MCP:build_context_bundle" });
     expect(state.bundleServed).toBe(true);
+  });
+
+  it("marks bundleServed when bundle called via CallDynamicTool", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    checkBundleFirst(cfg, state, {
+      tool_name: "CallDynamicTool",
+      tool_input: {
+        namespace: "user-context-kit",
+        toolName: "build_context_bundle",
+        arguments: { task: "add field", projectRoot: "/project" },
+      },
+    });
+    expect(state.bundleServed).toBe(true);
+  });
+
+  it("does not count context-kit MCP tools as exploration", () => {
+    const cfg = freshConfig();
+    const state = freshState({ readGrepCount: 5 });
+    const r = checkBundleFirst(cfg, state, {
+      tool_name: "CallDynamicTool",
+      tool_input: { namespace: "context-kit", toolName: "get_schema" },
+    });
+    expect(r.level).toBe("ok");
   });
 
   it("does not warn on Shell or Write even without bundle", () => {

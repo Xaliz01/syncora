@@ -32,6 +32,7 @@ import * as crypto from "crypto";
 import {
   resolveProjectRoot,
   extractPathsFromPayload,
+  extractMcpToolIdentity,
   guardConfigPath,
   tokenUsagePath,
   guardStateDir,
@@ -582,15 +583,15 @@ export function checkBundleFirst(
 ): GuardResult {
   if (!config.bundleFirst?.enabled) return { level: "ok", detector: "bundle_first", message: "" };
 
-  const toolName = ((input.tool_name as string) || "").toLowerCase();
-  const isMcpBundle = toolName.includes("build_context_bundle") || toolName.includes("context-kit");
-  if (isMcpBundle) {
-    state.bundleServed = true;
+  const mcp = extractMcpToolIdentity(input);
+  if (mcp.isBundleCall || mcp.isContextKit) {
+    if (mcp.isBundleCall) state.bundleServed = true;
     return { level: "ok", detector: "bundle_first", message: "" };
   }
 
   if (state.bundleServed) return { level: "ok", detector: "bundle_first", message: "" };
 
+  const toolName = mcp.toolName;
   if (READ_GREP_TOOLS.has(toolName) && state.readGrepCount < 2) {
     return { level: "ok", detector: "bundle_first", message: "" };
   }
@@ -854,6 +855,8 @@ export function handlePostToolUse(
   projectRoot?: string,
 ): Record<string, unknown> {
   if ((input.tool_name as string) === "Shell") state.consecutiveShellFailures = 0;
+  const postMcp = extractMcpToolIdentity(input);
+  if (postMcp.isBundleCall) state.bundleServed = true;
   recordCallOutcome(config, state, input);
   const result = checkLargeOutput(config, state, input);
   if (result.level !== "ok") {
@@ -981,10 +984,8 @@ async function main() {
       break;
     case "beforeMCPExecution":
     case "afterMCPExecution": {
-      const mcpToolName = ((input.tool_name as string) || "").toLowerCase();
-      const mcpServer = ((input.mcp_server_name as string) || "").toLowerCase();
-      if (mcpToolName.includes("build_context_bundle") || mcpServer.includes("context-kit"))
-        state.bundleServed = true;
+      const mcpId = extractMcpToolIdentity(input);
+      if (mcpId.isBundleCall) state.bundleServed = true;
       break;
     }
     case "preCompact":

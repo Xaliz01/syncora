@@ -189,3 +189,43 @@ export function debugLogPath(projectRoot: string): string {
 export function ensureDataDir(projectRoot: string): void {
   fs.mkdirSync(dataDir(projectRoot), { recursive: true });
 }
+
+/**
+ * Extract the real MCP tool name and server from a hook payload.
+ *
+ * Cursor may wrap MCP calls in a generic tool (tool_name = "CallDynamicTool")
+ * with the actual server/tool info inside tool_input. This function handles
+ * all known shapes:
+ *   - Direct: tool_name = "build_context_bundle", mcp_server_name = "context-kit"
+ *   - CallDynamicTool wrapper: tool_input.toolName / tool_input.tool_name / tool_input.name
+ *     and tool_input.namespace / tool_input.server / tool_input.mcp_server_name
+ *   - beforeMCPExecution: tool_name + mcp_server_name at top level
+ */
+export interface McpToolIdentity {
+  toolName: string;
+  serverName: string;
+  isContextKit: boolean;
+  isBundleCall: boolean;
+}
+
+export function extractMcpToolIdentity(input: Record<string, unknown>): McpToolIdentity {
+  let toolName = ((input.tool_name as string) || "").toLowerCase();
+  let serverName = ((input.mcp_server_name as string) || "").toLowerCase();
+
+  const ti = input.tool_input as Record<string, unknown> | undefined;
+  if (ti && (toolName === "calldynamictool" || toolName === "mcp" || toolName === "callmcptool")) {
+    const innerTool =
+      (ti.toolName as string) || (ti.tool_name as string) || (ti.name as string) || "";
+    const innerServer =
+      (ti.namespace as string) || (ti.server as string) || (ti.mcp_server_name as string) || "";
+    if (innerTool) toolName = innerTool.toLowerCase();
+    if (innerServer) serverName = innerServer.toLowerCase();
+  }
+
+  const isContextKit = serverName.includes("context-kit") || toolName.includes("context-kit");
+
+  const isBundleCall =
+    toolName.includes("build_context_bundle") || (isContextKit && toolName.includes("bundle"));
+
+  return { toolName, serverName, isContextKit, isBundleCall };
+}

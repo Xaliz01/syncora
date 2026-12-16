@@ -101,4 +101,28 @@ describe("token-hook buildRecord", () => {
     const record = buildRecord({ model_id: "claude-sonnet-4" });
     expect(record.model).toBe("claude-sonnet-4");
   });
+
+  it("resolves real tool name from CallDynamicTool wrapper", () => {
+    const record = buildRecord({
+      hook_event_name: "postToolUse",
+      conversation_id: "conv-mcp",
+      tool_name: "CallDynamicTool",
+      tool_input: {
+        namespace: "user-context-kit",
+        toolName: "build_context_bundle",
+        arguments: { task: "add field" },
+      },
+      duration: 200,
+    });
+    expect(record.toolName).toBe("build_context_bundle");
+    expect(record.mcpServerName).toBe("user-context-kit");
+  });
+
+  it("keeps original tool name when not a wrapper", () => {
+    const record = buildRecord({
+      tool_name: "Read",
+      tool_input: { path: "/a.ts" },
+    });
+    expect(record.toolName).toBe("Read");
+  });
 });

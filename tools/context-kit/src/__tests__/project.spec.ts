@@ -2,6 +2,7 @@
 import {
   resolveProjectRoot,
   extractPathsFromPayload,
+  extractMcpToolIdentity,
   dataDir,
   mapPath,
   guardConfigPath,
@@ -214,12 +215,82 @@ describe("init", () => {
     expect(content).toContain("build_context_bundle");
   });
 
-  it("includes beforeMCPExecution in hooks.json", () => {
+  it("includes beforeMCPExecution with guard in hooks.json", () => {
     const { runInit } = require("../cli");
     process.argv = ["node", "cli.js", "init", "--root", tmpDir];
     runInit();
     const hooks = JSON.parse(fs.readFileSync(path.join(tmpDir, ".cursor", "hooks.json"), "utf-8"));
     expect(hooks.hooks.beforeMCPExecution).toBeDefined();
-    expect(hooks.hooks.afterMCPExecution).toBeDefined();
+    const cmds = hooks.hooks.beforeMCPExecution.map((h: any) => h.command);
+    expect(cmds.some((c: string) => c.includes("guard"))).toBe(true);
+    expect(cmds.some((c: string) => c.includes("token-hook"))).toBe(true);
+  });
+});
+
+describe("extractMcpToolIdentity", () => {
+  it("detects direct MCP tool call", () => {
+    const id = extractMcpToolIdentity({
+      tool_name: "build_context_bundle",
+      mcp_server_name: "context-kit",
+    });
+    expect(id.isBundleCall).toBe(true);
+    expect(id.isContextKit).toBe(true);
+    expect(id.toolName).toBe("build_context_bundle");
+    expect(id.serverName).toBe("context-kit");
+  });
+
+  it("detects CallDynamicTool wrapper (real Cursor payload)", () => {
+    const id = extractMcpToolIdentity({
+      tool_name: "CallDynamicTool",
+      tool_input: {
+        namespace: "user-context-kit",
+        toolName: "build_context_bundle",
+        arguments: { task: "add field", projectRoot: "/project" },
+      },
+    });
+    expect(id.isBundleCall).toBe(true);
+    expect(id.isContextKit).toBe(true);
+    expect(id.toolName).toBe("build_context_bundle");
+    expect(id.serverName).toBe("user-context-kit");
+  });
+
+  it("detects CallDynamicTool with tool_name inside tool_input", () => {
+    const id = extractMcpToolIdentity({
+      tool_name: "CallDynamicTool",
+      tool_input: { tool_name: "get_schema", namespace: "context-kit" },
+    });
+    expect(id.isContextKit).toBe(true);
+    expect(id.toolName).toBe("get_schema");
+  });
+
+  it("detects CallDynamicTool with name field", () => {
+    const id = extractMcpToolIdentity({
+      tool_name: "CallDynamicTool",
+      tool_input: { name: "list_routes", server: "context-kit" },
+    });
+    expect(id.isContextKit).toBe(true);
+    expect(id.toolName).toBe("list_routes");
+  });
+
+  it("returns non-MCP identity for regular tools", () => {
+    const id = extractMcpToolIdentity({ tool_name: "Read", tool_input: { path: "/a.ts" } });
+    expect(id.isBundleCall).toBe(false);
+    expect(id.isContextKit).toBe(false);
+    expect(id.toolName).toBe("read");
+  });
+
+  it("handles missing fields gracefully", () => {
+    const id = extractMcpToolIdentity({});
+    expect(id.isBundleCall).toBe(false);
+    expect(id.toolName).toBe("");
+    expect(id.serverName).toBe("");
+  });
+
+  it("detects MCP wrapper variant (CallMcpTool)", () => {
+    const id = extractMcpToolIdentity({
+      tool_name: "CallMcpTool",
+      tool_input: { toolName: "build_context_bundle", namespace: "context-kit" },
+    });
+    expect(id.isBundleCall).toBe(true);
   });
 });
