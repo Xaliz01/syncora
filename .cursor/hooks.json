@@ -8,6 +8,8 @@
     ],
     "postToolUseFailure": [{ "command": "npx -y @planwise/context-kit guard" }],
     "afterShellExecution": [{ "command": "npx -y @planwise/context-kit guard" }],
+    "beforeMCPExecution": [{ "command": "npx -y @planwise/context-kit token-hook" }],
+    "afterMCPExecution": [{ "command": "npx -y @planwise/context-kit token-hook" }],
     "preCompact": [
       { "command": "npx -y @planwise/context-kit guard" },
       { "command": "npx -y @planwise/context-kit token-hook" }

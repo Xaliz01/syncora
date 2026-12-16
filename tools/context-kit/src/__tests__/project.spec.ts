@@ -201,4 +201,25 @@ describe("init", () => {
     expect(gitignore).toContain(".context-kit/token-usage.jsonl");
     expect(gitignore).toContain("node_modules/");
   });
+
+  it("creates context-kit.mdc rule with alwaysApply frontmatter", () => {
+    const { runInit } = require("../cli");
+    process.argv = ["node", "cli.js", "init", "--root", tmpDir];
+    runInit();
+    const rulePath = path.join(tmpDir, ".cursor", "rules", "context-kit.mdc");
+    expect(fs.existsSync(rulePath)).toBe(true);
+    const content = fs.readFileSync(rulePath, "utf-8");
+    expect(content).toContain("alwaysApply: true");
+    expect(content).toContain("---");
+    expect(content).toContain("build_context_bundle");
+  });
+
+  it("includes beforeMCPExecution in hooks.json", () => {
+    const { runInit } = require("../cli");
+    process.argv = ["node", "cli.js", "init", "--root", tmpDir];
+    runInit();
+    const hooks = JSON.parse(fs.readFileSync(path.join(tmpDir, ".cursor", "hooks.json"), "utf-8"));
+    expect(hooks.hooks.beforeMCPExecution).toBeDefined();
+    expect(hooks.hooks.afterMCPExecution).toBeDefined();
+  });
 });

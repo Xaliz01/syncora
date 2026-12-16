@@ -1,4 +1,9 @@
-# Context Kit — mandatory workflow (always-on)
+---
+description: "Context Kit — call build_context_bundle before any Read/Grep"
+alwaysApply: true
+---
+
+# Context Kit — mandatory workflow
 
 ## BEFORE any code change
 

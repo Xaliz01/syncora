@@ -1,3 +1,8 @@
+---
+description: "Consult and append architectural decision records"
+alwaysApply: true
+---
+
 # Architectural decisions (ADR)
 
 Before proposing a significant architectural change, **consult** `docs/decisions/` for existing ADRs.

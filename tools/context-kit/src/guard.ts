@@ -94,6 +94,7 @@ export interface SessionState {
   readGrepCount: number;
   bundleServed: boolean;
   filesRead: Record<string, number>;
+  warnedFlags: Record<string, boolean>;
   recentCalls: RecentCall[];
   pendingToolUseIds: Record<string, string>;
   shellFailureCount: number;
@@ -207,6 +208,7 @@ export function loadState(conversationId: string, projectRoot?: string): Session
         readGrepCount: loaded.readGrepCount || 0,
         bundleServed: loaded.bundleServed || false,
         filesRead: loaded.filesRead || {},
+        warnedFlags: loaded.warnedFlags || {},
         recentCalls: loaded.recentCalls || [],
         pendingToolUseIds: loaded.pendingToolUseIds || {},
         shellFailureCount: loaded.shellFailureCount || 0,
@@ -232,6 +234,7 @@ function freshState(conversationId: string): SessionState {
     readGrepCount: 0,
     bundleServed: false,
     filesRead: {},
+    warnedFlags: {},
     recentCalls: [],
     pendingToolUseIds: {},
     shellFailureCount: 0,
@@ -553,6 +556,12 @@ export function checkSessionBudget(config: GuardConfig, state: SessionState): Gu
   return { level: "ok", detector: "session_budget", message: "" };
 }
 
+function warnOnce(state: SessionState, flag: string, result: GuardResult): GuardResult {
+  if (state.warnedFlags[flag]) return { level: "ok", detector: result.detector, message: "" };
+  state.warnedFlags[flag] = true;
+  return result;
+}
+
 const READ_GREP_TOOLS = new Set([
   "read",
   "read_file",
@@ -584,12 +593,12 @@ export function checkBundleFirst(
   }
 
   if (READ_GREP_TOOLS.has(toolName)) {
-    return {
+    return warnOnce(state, "bundle_first", {
       level: "warn",
       detector: "bundle_first",
       message:
         "You are exploring files without a context bundle. Call the build_context_bundle MCP tool first with your task description to get the minimal set of relevant files. This saves tokens and avoids reading unrelated code.",
-    };
+    });
   }
 
   return { level: "ok", detector: "bundle_first", message: "" };
@@ -611,23 +620,35 @@ export function checkExplorationBudget(
 
   const ti = input.tool_input as Record<string, unknown> | undefined;
   const filePath = (ti?.path as string) || (ti?.file_path as string) || "";
-  if (filePath) {
+  if (filePath && !filePath.endsWith("/") && filePath.includes(".")) {
     state.filesRead[filePath] = (state.filesRead[filePath] || 0) + 1;
-    if (state.filesRead[filePath] >= config.explorationBudget.warnRepeatedFileReads) {
-      return {
+    const readCount = state.filesRead[filePath];
+    if (readCount >= config.explorationBudget.warnRepeatedFileReads) {
+      const flag = `reread:${filePath}`;
+      return warnOnce(state, flag, {
         level: "warn",
         detector: "exploration_budget",
-        message: `You have read ${filePath} ${state.filesRead[filePath]} times. Avoid re-reading the same file — keep the content from your first read.`,
-      };
+        message: `You have read ${filePath} ${readCount} times. Avoid re-reading the same file — keep the content from your first read.`,
+      });
     }
   }
 
-  if (state.bundleServed && state.readGrepCount >= config.explorationBudget.warnAtReads) {
-    return {
-      level: "warn",
-      detector: "exploration_budget",
-      message: `${state.readGrepCount} Read/Grep calls after receiving a context bundle. You may be exploring beyond the bundle scope. Focus on the files identified by the bundle.`,
-    };
+  if (state.bundleServed) {
+    const threshold = config.explorationBudget.warnAtReads;
+    if (state.readGrepCount >= threshold && state.readGrepCount < threshold + 5) {
+      return warnOnce(state, `exploration:${threshold}`, {
+        level: "warn",
+        detector: "exploration_budget",
+        message: `${state.readGrepCount} Read/Grep calls after receiving a context bundle. Focus on the files identified by the bundle.`,
+      });
+    }
+    if (state.readGrepCount >= threshold * 2) {
+      return warnOnce(state, `exploration:${threshold * 2}`, {
+        level: "warn",
+        detector: "exploration_budget",
+        message: `${state.readGrepCount} Read/Grep calls — well beyond the bundle scope. Consider starting a new chat with a focused task.`,
+      });
+    }
   }
 
   return { level: "ok", detector: "exploration_budget", message: "" };
@@ -918,6 +939,14 @@ async function main() {
     case "afterShellExecution":
       response = handleAfterShellExecution(config, state, input);
       break;
+    case "beforeMCPExecution":
+    case "afterMCPExecution": {
+      const mcpToolName = ((input.tool_name as string) || "").toLowerCase();
+      const mcpServer = ((input.mcp_server_name as string) || "").toLowerCase();
+      if (mcpToolName.includes("build_context_bundle") || mcpServer.includes("context-kit"))
+        state.bundleServed = true;
+      break;
+    }
     case "preCompact":
       response = handlePreCompact(config, state, input, projectRoot);
       break;

@@ -71,6 +71,7 @@ function freshState(overrides?: Partial<SessionState>): SessionState {
     readGrepCount: 0,
     bundleServed: false,
     filesRead: {},
+    warnedFlags: {},
     recentCalls: [],
     pendingToolUseIds: {},
     shellFailureCount: 0,
@@ -862,6 +863,15 @@ describe("checkBundleFirst", () => {
     expect(checkBundleFirst(cfg, state, { tool_name: "Shell" }).level).toBe("ok");
     expect(checkBundleFirst(cfg, state, { tool_name: "Write" }).level).toBe("ok");
   });
+
+  it("warns only once (not on every Read)", () => {
+    const cfg = freshConfig();
+    const state = freshState({ readGrepCount: 3 });
+    const r1 = checkBundleFirst(cfg, state, { tool_name: "Read" });
+    expect(r1.level).toBe("warn");
+    const r2 = checkBundleFirst(cfg, state, { tool_name: "Read" });
+    expect(r2.level).toBe("ok");
+  });
 });
 
 describe("checkExplorationBudget", () => {
@@ -898,5 +908,28 @@ describe("checkExplorationBudget", () => {
     const state = freshState();
     checkExplorationBudget(cfg, state, { tool_name: "Shell", tool_input: { command: "ls" } });
     expect(state.readGrepCount).toBe(0);
+  });
+
+  it("warns once per repeated file, not every time", () => {
+    const cfg = freshConfig();
+    const state = freshState({ filesRead: { "/a.ts": 2 } });
+    const r1 = checkExplorationBudget(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: "/a.ts" },
+    });
+    expect(r1.level).toBe("warn");
+    const r2 = checkExplorationBudget(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: "/a.ts" },
+    });
+    expect(r2.level).toBe("ok");
+  });
+
+  it("excludes directory paths from re-read tracking", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    for (let i = 0; i < 5; i++)
+      checkExplorationBudget(cfg, state, { tool_name: "Read", tool_input: { path: "/project/" } });
+    expect(state.filesRead["/project/"]).toBeUndefined();
   });
 });

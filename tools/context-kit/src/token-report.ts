@@ -370,7 +370,7 @@ function printReport(s: Summary) {
       console.log(`    Tools: ${tb.map(([t, c]) => `${t}:${c}`).join("  ")}`);
     }
     const reReads = Object.entries(ce.fileReadCounts)
-      .filter(([, c]) => c >= 2)
+      .filter(([f, c]) => c >= 2 && f.includes(".") && !f.endsWith("/"))
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5);
     if (reReads.length > 0) {

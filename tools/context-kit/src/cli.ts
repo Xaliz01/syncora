@@ -132,6 +132,8 @@ function hooksJsonPatch(): Record<string, unknown> {
       postToolUse: [{ command: `${cmd} guard` }, { command: `${cmd} token-hook` }],
       postToolUseFailure: [{ command: `${cmd} guard` }],
       afterShellExecution: [{ command: `${cmd} guard` }],
+      beforeMCPExecution: [{ command: `${cmd} token-hook` }],
+      afterMCPExecution: [{ command: `${cmd} token-hook` }],
       preCompact: [{ command: `${cmd} guard` }, { command: `${cmd} token-hook` }],
       stop: [{ command: `${cmd} guard` }, { command: `${cmd} token-hook` }],
     },
@@ -188,6 +190,32 @@ export function runInit(): void {
     console.log(`  Merged .cursor/mcp.json`);
     mergeJsonFile(path.join(cursorDir, "hooks.json"), hooksJsonPatch());
     console.log(`  Merged .cursor/hooks.json`);
+  }
+
+  if (!isGlobal) {
+    const rulePath = path.join(projectRoot, ".cursor", "rules", "context-kit.mdc");
+    if (!fs.existsSync(rulePath)) {
+      fs.mkdirSync(path.dirname(rulePath), { recursive: true });
+      fs.writeFileSync(
+        rulePath,
+        [
+          "---",
+          'description: "Context Kit — call build_context_bundle before any Read/Grep"',
+          "alwaysApply: true",
+          "---",
+          "",
+          "# Context Kit — mandatory workflow",
+          "",
+          "## BEFORE any code change",
+          "",
+          "1. **Call `build_context_bundle`** (MCP tool, server `context-kit`) with your task description and `projectRoot` = the workspace absolute path.",
+          "2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.",
+          "3. If a specific symbol is missing from the bundle, use `get_schema`, `get_module`, `get_route`, `get_dto`, or `get_provider`. Only then use Grep for a targeted search.",
+          "",
+        ].join("\n"),
+      );
+      console.log("  Created .cursor/rules/context-kit.mdc");
+    }
   }
 
   appendToGitignore(projectRoot, [
