@@ -10,7 +10,15 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
-import { resolveProjectRoot, mapPath } from "./project";
+import {
+  resolveProjectRoot,
+  mapPath,
+  tokenUsagePath,
+  bundleMarkerPath,
+  guardStateDir,
+  ensureDataDir,
+  type BundleMarker,
+} from "./project";
 
 const mapCache = new Map<string, { data: any; mtime: number }>();
 
@@ -437,6 +445,52 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
         if (sc > 0) scored.push({ file: t.file, score: sc, source: `type:${t.name}` });
       }
 
+      const coreFiles = new Set(scored.filter((e) => e.score >= 5).map((e) => e.file));
+      for (const p of map.providers) {
+        if (coreFiles.has(p.file)) continue;
+        const fp = p.file.toLowerCase();
+        const isChainFile =
+          fp.includes("/ports/") ||
+          fp.includes(".port.") ||
+          fp.endsWith(".api.ts") ||
+          fp.includes("/mappers/");
+        if (isChainFile) {
+          const dir = path.dirname(fp);
+          if (
+            scored.some(
+              (e) =>
+                e.score >= 5 &&
+                path.dirname(e.file.toLowerCase()).startsWith(dir.replace(/\/ports$/, "")),
+            )
+          ) {
+            scored.push({ file: p.file, score: 8, source: `chain:${p.name}` });
+          }
+        }
+      }
+      for (const t of map.sharedTypes) {
+        if (coreFiles.has(t.file)) continue;
+        for (const kw of keywords) {
+          if (t.file.toLowerCase().includes(kw) && t.file.endsWith(".ts")) {
+            scored.push({ file: t.file, score: 6, source: `shared:${t.name}` });
+            break;
+          }
+        }
+      }
+
+      for (const e of scored) {
+        const fp = e.file.toLowerCase();
+        if (
+          e.score <= 2 &&
+          (fp.includes("stock") ||
+            fp.includes("export") ||
+            fp.includes("notification") ||
+            fp.includes("billing")) &&
+          !keywords.some((kw) => fp.includes(kw))
+        ) {
+          e.score = 0;
+        }
+      }
+
       scored.sort((a, b) => b.score - a.score);
 
       const bundle: any = {
@@ -510,16 +564,19 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       bundle.tokenBudget = tokenBudget;
       const snippets: Record<string, string> = {};
       bundle.snippets = snippets;
+      const topCoreFiles = new Set(scored.filter((e) => e.score >= 8).map((e) => e.file));
       for (const file of bundle.files) {
         const preSize = estimateTokens(JSON.stringify(bundle));
         if (preSize >= tokenBudget - 300) break;
         const content = readFileSnippet(file, root);
         const remaining = tokenBudget - preSize - 300;
         if (remaining <= 50) break;
-        if (content.length <= 400) {
+        const isCore = topCoreFiles.has(file);
+        const maxSnippet = isCore ? 3000 : 1000;
+        if (content.length <= 500 && estimateTokens(content) <= remaining) {
           snippets[file] = content;
         } else {
-          const maxChars = Math.min(Math.floor(remaining * 3.5), 1000);
+          const maxChars = Math.min(Math.floor(remaining * 3.5), maxSnippet);
           if (maxChars > 80) snippets[file] = content.slice(0, maxChars) + "\n… [Read full file]";
         }
         if (estimateTokens(JSON.stringify(bundle)) >= tokenBudget - 100) {
@@ -530,6 +587,37 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
 
       bundle.tokenEstimate = estimateTokens(JSON.stringify(bundle));
       if (trimmedCount > 0) bundle.trimmedFiles = trimmedCount;
+
+      bundle.instruction +=
+        "\nYou may Read files outside this bundle if you need a specific symbol, but start with the bundle files.";
+
+      try {
+        ensureDataDir(root);
+        const jsonlPath = tokenUsagePath(root);
+        const mcpEvent = {
+          timestamp: new Date().toISOString(),
+          event: "mcp",
+          toolName: "build_context_bundle",
+          task: args.task,
+          fileCount: bundle.files.length,
+          tokenEstimate: bundle.tokenEstimate,
+          files: bundle.files,
+        };
+        fs.appendFileSync(jsonlPath, JSON.stringify(mcpEvent) + "\n");
+
+        const markerDir = guardStateDir(root);
+        fs.mkdirSync(markerDir, { recursive: true });
+        const marker: BundleMarker = {
+          timestamp: new Date().toISOString(),
+          task: args.task || "",
+          files: bundle.files,
+          tokenEstimate: bundle.tokenEstimate,
+        };
+        fs.writeFileSync(bundleMarkerPath(root), JSON.stringify(marker));
+      } catch {
+        /* best-effort tracing */
+      }
+
       return bundle;
     }
 

@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
 import {
   loadConfig,
   type GuardConfig,
@@ -61,7 +62,7 @@ function freshConfig(): GuardConfig {
     largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
     sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
     explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
-    bundleFirst: { enabled: true },
+    bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
   };
 }
 
@@ -73,6 +74,7 @@ function freshState(overrides?: Partial<SessionState>): SessionState {
     readGrepCount: 0,
     terminalPollCount: 0,
     bundleServed: false,
+    bundleFiles: [],
     filesRead: {},
     warnedFlags: {},
     recentCalls: [],
@@ -898,6 +900,51 @@ describe("checkBundleFirst", () => {
     expect(r1.level).toBe("warn");
     const r2 = checkBundleFirst(cfg, state, { tool_name: "Read" });
     expect(r2.level).toBe("ok");
+  });
+
+  it("reads bundle marker from disk when no hook detected the call", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    const tmpDir = require("os").tmpdir();
+    const testRoot = require("path").join(tmpDir, "ck-marker-test-" + Date.now());
+    const markerDir = require("path").join(testRoot, ".context-kit", "guard-state");
+    require("fs").mkdirSync(markerDir, { recursive: true });
+    const markerPath = require("path").join(markerDir, "bundle-served.json");
+    require("fs").writeFileSync(
+      markerPath,
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        task: "add field",
+        files: ["services/api/src/domain/cases/cases.service.ts", "packages/shared/src/case.ts"],
+        tokenEstimate: 5000,
+      }),
+    );
+
+    const r = checkBundleFirst(
+      cfg,
+      state,
+      { tool_name: "Read", tool_input: { path: "/a.ts" } },
+      testRoot,
+    );
+    expect(state.bundleServed).toBe(true);
+    expect(state.bundleFiles).toContain("services/api/src/domain/cases/cases.service.ts");
+    expect(r.level).toBe("ok");
+
+    require("fs").rmSync(testRoot, { recursive: true, force: true });
+  });
+
+  it("reads of bundle files skip exploration budget", () => {
+    const cfg = freshConfig();
+    const state = freshState({
+      bundleServed: true,
+      bundleFiles: ["services/api/src/domain/cases/cases.service.ts"],
+      readGrepCount: 50,
+    });
+    const r = checkExplorationBudget(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: "/project/services/api/src/domain/cases/cases.service.ts" },
+    });
+    expect(r.level).toBe("ok");
   });
 });
 

@@ -109,7 +109,7 @@ const DEFAULT_GUARD_CONFIG = {
   largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
   sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
   explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
-  bundleFirst: { enabled: true },
+  bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
 };
 
 function mcpJsonPatch(): Record<string, unknown> {

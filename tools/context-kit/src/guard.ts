@@ -37,6 +37,8 @@ import {
   tokenUsagePath,
   guardStateDir,
   debugLogPath,
+  bundleMarkerPath,
+  type BundleMarker,
 } from "./project";
 
 export interface RepeatedToolCallsConfig {
@@ -80,6 +82,7 @@ export interface GuardConfig {
   };
   bundleFirst: {
     enabled: boolean;
+    markerMaxAgeMs: number;
   };
 }
 
@@ -95,6 +98,7 @@ export interface SessionState {
   readGrepCount: number;
   terminalPollCount: number;
   bundleServed: boolean;
+  bundleFiles: string[];
   filesRead: Record<string, number>;
   warnedFlags: Record<string, boolean>;
   recentCalls: RecentCall[];
@@ -178,7 +182,7 @@ export function loadConfig(configPath?: string | null): GuardConfig {
     largeToolOutput: { enabled: true, warnAtChars: 50000, blockAtChars: 200000 },
     sessionBudget: { enabled: true, warnAtToolCalls: 120, blockAtToolCalls: 250 },
     explorationBudget: { enabled: true, warnAtReads: 30, warnRepeatedFileReads: 3 },
-    bundleFirst: { enabled: true },
+    bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
   };
   if (!configPath || !fs.existsSync(configPath)) return defaults;
 
@@ -210,6 +214,7 @@ export function loadState(conversationId: string, projectRoot?: string): Session
         readGrepCount: loaded.readGrepCount || 0,
         terminalPollCount: loaded.terminalPollCount || 0,
         bundleServed: loaded.bundleServed || false,
+        bundleFiles: loaded.bundleFiles || [],
         filesRead: loaded.filesRead || {},
         warnedFlags: loaded.warnedFlags || {},
         recentCalls: loaded.recentCalls || [],
@@ -237,6 +242,7 @@ function freshState(conversationId: string): SessionState {
     readGrepCount: 0,
     terminalPollCount: 0,
     bundleServed: false,
+    bundleFiles: [],
     filesRead: {},
     warnedFlags: {},
     recentCalls: [],
@@ -576,10 +582,28 @@ const READ_GREP_TOOLS = new Set([
   "search_files",
 ]);
 
+export function readBundleMarker(
+  projectRoot: string | undefined,
+  maxAgeMs: number,
+): BundleMarker | null {
+  if (!projectRoot) return null;
+  try {
+    const mp = bundleMarkerPath(projectRoot);
+    if (!fs.existsSync(mp)) return null;
+    const marker: BundleMarker = JSON.parse(fs.readFileSync(mp, "utf-8"));
+    const age = Date.now() - new Date(marker.timestamp).getTime();
+    if (age > maxAgeMs) return null;
+    return marker;
+  } catch {
+    return null;
+  }
+}
+
 export function checkBundleFirst(
   config: GuardConfig,
   state: SessionState,
   input: Record<string, unknown>,
+  projectRoot?: string,
 ): GuardResult {
   if (!config.bundleFirst?.enabled) return { level: "ok", detector: "bundle_first", message: "" };
 
@@ -587,6 +611,14 @@ export function checkBundleFirst(
   if (mcp.isBundleCall || mcp.isContextKit) {
     if (mcp.isBundleCall) state.bundleServed = true;
     return { level: "ok", detector: "bundle_first", message: "" };
+  }
+
+  if (!state.bundleServed) {
+    const marker = readBundleMarker(projectRoot, config.bundleFirst.markerMaxAgeMs || 7200000);
+    if (marker) {
+      state.bundleServed = true;
+      state.bundleFiles = marker.files;
+    }
   }
 
   if (state.bundleServed) return { level: "ok", detector: "bundle_first", message: "" };
@@ -658,6 +690,13 @@ export function checkExplorationBudget(
 
   if (isTerminalPollPath(filePath))
     return { level: "ok", detector: "exploration_budget", message: "" };
+
+  if (filePath && state.bundleFiles.length > 0) {
+    const isBundleFile = state.bundleFiles.some(
+      (bf) => filePath.endsWith(bf) || filePath.includes(bf),
+    );
+    if (isBundleFile) return { level: "ok", detector: "exploration_budget", message: "" };
+  }
 
   state.readGrepCount++;
   if (filePath && !filePath.endsWith("/") && filePath.includes(".")) {
@@ -827,7 +866,7 @@ export function handlePreToolUse(
 ): Record<string, unknown> {
   const results: GuardResult[] = [];
   results.push(checkTerminalPolling(config, state, input));
-  results.push(checkBundleFirst(config, state, input));
+  results.push(checkBundleFirst(config, state, input, projectRoot));
   results.push(checkExplorationBudget(config, state, input));
   results.push(checkRepeatedToolCalls(config, state, input));
   results.push(checkSessionBudget(config, state));

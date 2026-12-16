@@ -186,6 +186,17 @@ export function debugLogPath(projectRoot: string): string {
   return path.join(dataDir(projectRoot), "debug.log");
 }
 
+export function bundleMarkerPath(projectRoot: string): string {
+  return path.join(guardStateDir(projectRoot), "bundle-served.json");
+}
+
+export interface BundleMarker {
+  timestamp: string;
+  task: string;
+  files: string[];
+  tokenEstimate: number;
+}
+
 export function ensureDataDir(projectRoot: string): void {
   fs.mkdirSync(dataDir(projectRoot), { recursive: true });
 }

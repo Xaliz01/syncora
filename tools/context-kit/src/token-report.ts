@@ -45,6 +45,9 @@ interface AnyRecord {
   guardDetector?: string;
   filePath?: string | null;
   mcpServerName?: string | null;
+  toolNameMcp?: string;
+  fileCount?: number;
+  files?: string[];
 }
 
 function parseJsonl(filePath: string): AnyRecord[] {
@@ -174,6 +177,11 @@ interface ConvSummary {
   toolBreakdown: Record<string, number>;
   fileReadCounts: Record<string, number>;
   bundleUsed: boolean;
+  bundleFileCount: number;
+  bundleTokenEstimate: number;
+  readsInBundle: number;
+  readsOutBundle: number;
+  bundleFiles: Set<string>;
 }
 
 interface DaySummary {
@@ -240,6 +248,11 @@ function summarize(records: AnyRecord[]): Summary {
         toolBreakdown: {},
         fileReadCounts: {},
         bundleUsed: false,
+        bundleFileCount: 0,
+        bundleTokenEstimate: 0,
+        readsInBundle: 0,
+        readsOutBundle: 0,
+        bundleFiles: new Set(),
       });
     }
     const ce = s.byConversation.get(conv)!;
@@ -275,6 +288,14 @@ function summarize(records: AnyRecord[]): Summary {
         tn.includes("context-kit")
       )
         ce.bundleUsed = true;
+      if (r.filePath && ce.bundleFiles.size > 0) {
+        if (
+          ce.bundleFiles.has(r.filePath) ||
+          Array.from(ce.bundleFiles).some((bf) => r.filePath!.endsWith(bf))
+        )
+          ce.readsInBundle++;
+        else ce.readsOutBundle++;
+      }
     }
 
     if (event === "preCompact") {
@@ -292,6 +313,17 @@ function summarize(records: AnyRecord[]): Summary {
     }
 
     if (event === "stop" && r.status) ce.status = r.status;
+
+    if (event === "mcp") {
+      const mcpTool = (r as any).toolName || "";
+      if (mcpTool.includes("build_context_bundle")) {
+        ce.bundleUsed = true;
+        ce.bundleFileCount = (r as any).fileCount || 0;
+        ce.bundleTokenEstimate = (r as any).tokenEstimate || 0;
+        const files: string[] = (r as any).files || [];
+        for (const f of files) ce.bundleFiles.add(f);
+      }
+    }
 
     if (event === "guard" || r.guardEvent) {
       const level = r.guardLevel || r.guardEvent || "";
@@ -376,8 +408,16 @@ function printReport(s: Summary) {
     const outTok = ce.outputTokens > 0 ? fmt(ce.outputTokens) : "-";
     const cacheTok = ce.cacheReadTokens > 0 ? fmt(ce.cacheReadTokens) : "-";
     const termPoll = ce.terminalPollReads > 0 ? `TermPoll: ${ce.terminalPollReads}  ` : "";
+    const bundleDetail =
+      ce.bundleUsed && ce.bundleFileCount > 0
+        ? `YES (${ce.bundleFileCount} files, ~${ce.bundleTokenEstimate}tok)`
+        : bundle;
+    const readShare =
+      ce.readsInBundle + ce.readsOutBundle > 0
+        ? `  Reads: ${ce.readsInBundle}in/${ce.readsOutBundle}out`
+        : "";
     console.log(
-      `    Tools: ${ce.toolCalls}  In: ${inTok}  Out: ${outTok}  Cache: ${cacheTok}  ${termPoll}MaxCtx: ${ce.maxContextPercent || "-"}%  Guards: ${guards}  Bundle: ${bundle}  Status: ${ce.status || "-"}`,
+      `    Tools: ${ce.toolCalls}  In: ${inTok}  Out: ${outTok}  Cache: ${cacheTok}  ${termPoll}Guards: ${guards}  Bundle: ${bundleDetail}${readShare}  Status: ${ce.status || "-"}`,
     );
     if (Object.keys(ce.toolBreakdown).length > 0) {
       const tb = Object.entries(ce.toolBreakdown)
