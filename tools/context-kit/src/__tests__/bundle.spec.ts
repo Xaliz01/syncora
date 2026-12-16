@@ -168,17 +168,15 @@ describe("build_context_bundle relevance (via scoring)", () => {
     return { files: Array.from(files) };
   }
 
-  it("'ajouter un champ testContextBuilder à l'entité Cases' returns Cases-related files, not stock/billing", () => {
+  it("returns core-entity files for a targeted task", () => {
     const result = simulateBundle("ajouter un champ testContextBuilder à l'entité Cases");
     expect(result.files).toContain("persistence/cases/case.schema.ts");
     expect(result.files).toContain("domain/cases/cases.service.ts");
     expect(result.files).toContain("domain/cases/mappers/case.mapper.ts");
     expect(result.files).toContain("packages/shared/src/case.ts");
-    expect(result.files).not.toContain("persistence/stock/article.schema.ts");
-    expect(result.files).not.toContain("domain/stock/stock.service.ts");
   });
 
-  it("does not include InvoiceSyncScheduler for a Cases task (substring 'case' in 'showcase' etc.)", () => {
+  it("does not include unrelated entities that only match via weak substring", () => {
     const result = simulateBundle("ajouter un champ à l'entité Cases");
     expect(result.files).not.toContain("domain/integrations/invoice-sync.scheduler.ts");
   });

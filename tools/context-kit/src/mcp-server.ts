@@ -477,17 +477,23 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
         }
       }
 
+      const coreDirs = new Set<string>();
       for (const e of scored) {
-        const fp = e.file.toLowerCase();
-        if (
-          e.score <= 2 &&
-          (fp.includes("stock") ||
-            fp.includes("export") ||
-            fp.includes("notification") ||
-            fp.includes("billing")) &&
-          !keywords.some((kw) => fp.includes(kw))
-        ) {
-          e.score = 0;
+        if (e.score >= 5) {
+          const parts = e.file.split("/");
+          for (let i = 1; i <= Math.min(parts.length - 1, 3); i++)
+            coreDirs.add(parts.slice(0, i).join("/"));
+        }
+      }
+      if (coreDirs.size > 0) {
+        for (const e of scored) {
+          if (e.score <= 2) {
+            const parts = e.file.split("/");
+            const inCoreSubtree = Array.from({ length: Math.min(parts.length - 1, 3) }, (_, i) =>
+              parts.slice(0, i + 1).join("/"),
+            ).some((p) => coreDirs.has(p));
+            if (!inCoreSubtree) e.score = 0;
+          }
         }
       }
 
