@@ -1,49 +1,161 @@
 /**
  * Project root resolution.
  *
- * Resolves the project root directory using multiple strategies:
- *   1. Explicit parameter (from MCP tool arg or CLI flag)
- *   2. workspace_roots from Cursor hook payload
- *   3. CONTEXT_KIT_PROJECT_ROOT env var
- *   4. Walk up from cwd to find .context-kit/, package.json, or .git/
+ * Smart multi-root workspace resolution:
+ *   a. Explicit projectRoot param or CONTEXT_KIT_PROJECT_ROOT env
+ *   b. Path matching: extract file paths from the hook payload,
+ *      pick the workspace root with the longest prefix match
+ *   c. Last resolved root for this conversation_id (session memory)
+ *   d. The single workspace root that contains a .context-kit/ dir
+ *   e. Process cwd if inside a root, then first root
  */
 
 import * as fs from "fs";
 import * as path from "path";
+import * as os from "os";
 
 const DATA_DIR = ".context-kit";
-const MARKERS = [DATA_DIR, "package.json", ".git"];
+const SESSION_DIR = path.join(os.homedir(), ".context-kit", "sessions");
 
 export function resolveProjectRoot(opts: {
   explicit?: string;
   workspaceRoots?: string[];
   cwd?: string;
+  paths?: string[];
+  conversationId?: string;
 }): string | null {
   if (opts.explicit && fs.existsSync(opts.explicit)) return path.resolve(opts.explicit);
 
-  if (opts.workspaceRoots) {
-    for (const root of opts.workspaceRoots) {
-      if (fs.existsSync(root)) return path.resolve(root);
+  const envRoot = process.env.CONTEXT_KIT_PROJECT_ROOT;
+  if (envRoot && fs.existsSync(envRoot)) return path.resolve(envRoot);
+
+  const roots = (opts.workspaceRoots || [])
+    .filter((r) => fs.existsSync(r))
+    .map((r) => path.resolve(r));
+
+  if (roots.length > 0 && opts.paths && opts.paths.length > 0) {
+    const matched = matchRootByPaths(roots, opts.paths);
+    if (matched) {
+      if (opts.conversationId) saveSessionRoot(opts.conversationId, matched);
+      return matched;
     }
   }
 
-  const envRoot = process.env.CONTEXT_KIT_PROJECT_ROOT;
-  if (envRoot && fs.existsSync(envRoot)) return path.resolve(envRoot);
+  if (roots.length > 0 && opts.cwd) {
+    const matched = matchRootByPaths(roots, [opts.cwd]);
+    if (matched) {
+      if (opts.conversationId) saveSessionRoot(opts.conversationId, matched);
+      return matched;
+    }
+  }
+
+  if (opts.conversationId) {
+    const remembered = loadSessionRoot(opts.conversationId);
+    if (remembered && roots.length > 0) {
+      if (roots.includes(remembered)) return remembered;
+    } else if (remembered && fs.existsSync(remembered)) {
+      return remembered;
+    }
+  }
+
+  const withDataDir = roots.filter((r) => fs.existsSync(path.join(r, DATA_DIR)));
+  if (withDataDir.length === 1) return withDataDir[0];
+
+  if (opts.cwd) {
+    const resolved = path.resolve(opts.cwd);
+    for (const r of roots) {
+      if (resolved.startsWith(r + path.sep) || resolved === r) return r;
+    }
+  }
+
+  if (roots.length > 0) return roots[0];
 
   const startDir = opts.cwd || process.cwd();
   return walkUp(startDir);
 }
 
+function matchRootByPaths(roots: string[], paths: string[]): string | null {
+  let bestRoot: string | null = null;
+  let bestLen = 0;
+  for (const p of paths) {
+    if (!p || !path.isAbsolute(p)) continue;
+    const resolved = path.resolve(p);
+    for (const r of roots) {
+      if ((resolved.startsWith(r + path.sep) || resolved === r) && r.length > bestLen) {
+        bestRoot = r;
+        bestLen = r.length;
+      }
+    }
+  }
+  return bestRoot;
+}
+
+/**
+ * Extract file paths from a Cursor hook payload for root matching.
+ */
+export function extractPathsFromPayload(input: Record<string, unknown>): string[] {
+  const paths: string[] = [];
+  const add = (v: unknown) => {
+    if (typeof v === "string" && v.length > 0 && path.isAbsolute(v)) paths.push(v);
+  };
+
+  add(input.cwd);
+  add(input.file_path);
+
+  const ti = input.tool_input;
+  if (ti && typeof ti === "object") {
+    const t = ti as Record<string, unknown>;
+    add(t.file_path);
+    add(t.path);
+    add(t.target_file);
+    add(t.cwd);
+    add(t.working_directory);
+    if (typeof t.command === "string") {
+      const absPathMatch = t.command.match(/(?:^|\s)(\/\S+)/);
+      if (absPathMatch) add(absPathMatch[1]);
+    }
+  }
+
+  return paths;
+}
+
 function walkUp(startDir: string): string | null {
   let dir = path.resolve(startDir);
   const root = path.parse(dir).root;
+  const markers = [DATA_DIR, "package.json", ".git"];
   while (dir !== root) {
-    for (const marker of MARKERS) {
+    for (const marker of markers) {
       if (fs.existsSync(path.join(dir, marker))) return dir;
     }
     dir = path.dirname(dir);
   }
   return null;
+}
+
+function saveSessionRoot(conversationId: string, root: string): void {
+  try {
+    fs.mkdirSync(SESSION_DIR, { recursive: true });
+    const fp = path.join(SESSION_DIR, sanitizeId(conversationId) + ".json");
+    fs.writeFileSync(fp, JSON.stringify({ root, ts: Date.now() }));
+  } catch {
+    /* best-effort */
+  }
+}
+
+function loadSessionRoot(conversationId: string): string | null {
+  try {
+    const fp = path.join(SESSION_DIR, sanitizeId(conversationId) + ".json");
+    if (!fs.existsSync(fp)) return null;
+    const data = JSON.parse(fs.readFileSync(fp, "utf-8"));
+    if (Date.now() - data.ts > 24 * 3600 * 1000) return null;
+    return data.root || null;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeId(id: string): string {
+  return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100);
 }
 
 export function dataDir(projectRoot: string): string {

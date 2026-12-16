@@ -191,6 +191,16 @@ const STOP_WORDS = new Set([
   "would",
   "should",
   "could",
+  "can",
+  "not",
+  "but",
+  "its",
+  "our",
+  "has",
+  "had",
+  "who",
+  "how",
+  "why",
   "add",
   "new",
   "get",
@@ -213,20 +223,86 @@ const STOP_WORDS = new Set([
   "each",
   "into",
   "also",
+  "need",
+  "want",
+  "ajouter",
+  "modifier",
+  "supprimer",
+  "créer",
+  "mettre",
+  "jour",
+  "champ",
+  "entité",
+  "nouveau",
+  "nouvelle",
+  "dans",
+  "pour",
+  "avec",
+  "sur",
+  "une",
+  "des",
+  "les",
+  "par",
+  "qui",
+  "que",
+  "est",
+  "sont",
+  "pas",
+  "plus",
+  "fait",
+  "être",
+  "avoir",
+  "tous",
+  "tout",
+  "cette",
+  "ces",
+  "aux",
+  "son",
+  "ses",
+  "nos",
+  "vos",
+  "leur",
+  "leurs",
 ]);
 
-function extractKeywords(task: string): string[] {
+const FRENCH_ELISION = /^[lLdDnNjJsSmMcCqQ]'|^qu'/;
+
+export function extractKeywords(task: string): string[] {
   return task
     .toLowerCase()
-    .split(/[\s,;.!?()]+/)
+    .replace(FRENCH_ELISION, " ")
+    .split(/[\s,;.!?()«»"'`]+/)
+    .map((w) => w.replace(/^[ldjnsmcq]'/, ""))
     .map((w) => w.replace(/s$/, ""))
     .filter((w) => w.length > 2 && !STOP_WORDS.has(w));
 }
 
-function scoreMatch(text: string, keywords: string[]): number {
+const DEFAULT_BUNDLE_TOKEN_BUDGET = 7000;
+
+interface ScoredFile {
+  file: string;
+  score: number;
+  source: string;
+}
+
+function scoreEntityMatch(name: string, keywords: string[]): number {
+  const lower = name.toLowerCase();
+  const baseName = lower.replace(/(document|controller|service|module|mapper|schema)$/i, "");
   let score = 0;
+  for (const kw of keywords) {
+    if (lower === kw || baseName === kw) score += 10;
+    else if (lower.startsWith(kw) || baseName.startsWith(kw)) score += 5;
+    else if (lower.includes(kw) && kw.length >= 4) score += 1;
+  }
+  return score;
+}
+
+function scoreTextMatch(text: string, keywords: string[]): number {
   const lower = text.toLowerCase();
-  for (const kw of keywords) if (lower.includes(kw)) score++;
+  let score = 0;
+  for (const kw of keywords) {
+    if (lower.includes(kw)) score += kw.length >= 5 ? 2 : 1;
+  }
   return score;
 }
 
@@ -329,49 +405,81 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
           tokenEstimate: 0,
           hint: "No meaningful keywords.",
         };
-      const threshold = Math.max(1, Math.floor(keywords.length * 0.3));
-      const fileSet = new Set<string>();
+
+      const tokenBudget = args.tokenBudget || DEFAULT_BUNDLE_TOKEN_BUDGET;
+      const scored: ScoredFile[] = [];
+
+      for (const s of map.schemas) {
+        const sc = scoreEntityMatch(s.name, keywords) + scoreEntityMatch(s.collection, keywords);
+        if (sc > 0) scored.push({ file: s.file, score: sc, source: `schema:${s.name}` });
+      }
+      for (const p of map.providers) {
+        const sc = scoreEntityMatch(p.name, keywords);
+        if (sc > 0) scored.push({ file: p.file, score: sc, source: `provider:${p.name}` });
+      }
+      for (const ctrl of map.controllers) {
+        const ctrlScore = scoreEntityMatch(ctrl.name, keywords);
+        for (const r of ctrl.routes) {
+          const rScore = scoreTextMatch(
+            `${r.handler} ${r.path} ${r.permissions.join(" ")}`,
+            keywords,
+          );
+          if (ctrlScore + rScore > 0)
+            scored.push({
+              file: ctrl.file,
+              score: ctrlScore + rScore,
+              source: `route:${ctrl.name}.${r.handler}`,
+            });
+        }
+      }
+      for (const t of map.sharedTypes) {
+        const sc = scoreEntityMatch(t.name, keywords);
+        if (sc > 0) scored.push({ file: t.file, score: sc, source: `type:${t.name}` });
+      }
+
+      scored.sort((a, b) => b.score - a.score);
+
       const bundle: any = { files: [], schemas: [], routes: [], providers: [], sharedTypes: [] };
+      const includedFiles = new Set<string>();
+      let currentTokens = 0;
+      const trimmed: string[] = [];
+
+      for (const entry of scored) {
+        if (includedFiles.has(entry.file)) continue;
+        const entryJson = JSON.stringify(entry);
+        const entryTokens = estimateTokens(entryJson);
+        if (currentTokens + entryTokens > tokenBudget && includedFiles.size > 0) {
+          trimmed.push(entry.file);
+          continue;
+        }
+        includedFiles.add(entry.file);
+        currentTokens += entryTokens;
+      }
+
+      for (const s of map.schemas)
+        if (includedFiles.has(s.file))
+          bundle.schemas.push({ name: s.name, collection: s.collection, fields: s.fields });
+      for (const p of map.providers) if (includedFiles.has(p.file)) bundle.providers.push(p);
       for (const ctrl of map.controllers)
         for (const r of ctrl.routes) {
-          if (
-            scoreMatch(
-              `${ctrl.name} ${ctrl.basePath} ${r.handler} ${r.path} ${r.permissions.join(" ")}`,
-              keywords,
-            ) >= threshold
-          ) {
+          if (includedFiles.has(ctrl.file)) {
             bundle.routes.push({
               method: r.method,
               path: ctrl.basePath + (r.path ? "/" + r.path : ""),
               handler: `${ctrl.name}.${r.handler}`,
               permissions: r.permissions,
             });
-            fileSet.add(ctrl.file);
           }
         }
-      for (const s of map.schemas)
-        if (
-          scoreMatch(
-            `${s.name} ${s.collection} ${s.fields.map((f: any) => f.name).join(" ")}`,
-            keywords,
-          ) >= threshold
-        ) {
-          bundle.schemas.push({ name: s.name, collection: s.collection, fields: s.fields });
-          fileSet.add(s.file);
-        }
-      for (const p of map.providers)
-        if (scoreMatch(p.name, keywords) >= threshold) {
-          bundle.providers.push(p);
-          fileSet.add(p.file);
-        }
       for (const t of map.sharedTypes)
-        if (scoreMatch(`${t.name} ${t.members.join(" ")}`, keywords) >= threshold) {
+        if (includedFiles.has(t.file))
           bundle.sharedTypes.push({ name: t.name, kind: t.kind, file: t.file });
-          fileSet.add(t.file);
-        }
-      bundle.files = Array.from(fileSet).sort();
+
+      bundle.files = Array.from(includedFiles).sort();
       bundle.tokenEstimate = estimateTokens(JSON.stringify(bundle, null, 2));
       bundle.matchedKeywords = keywords;
+      bundle.tokenBudget = tokenBudget;
+      if (trimmed.length > 0) bundle.trimmedFiles = trimmed.length;
       return bundle;
     }
 

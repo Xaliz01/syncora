@@ -9,7 +9,12 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { resolveProjectRoot, tokenUsagePath, ensureDataDir } from "./project";
+import {
+  resolveProjectRoot,
+  extractPathsFromPayload,
+  tokenUsagePath,
+  ensureDataDir,
+} from "./project";
 
 export interface TokenRecord {
   timestamp: string;
@@ -28,13 +33,11 @@ export interface TokenRecord {
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
-    let data = "";
+    const chunks: string[] = [];
     process.stdin.setEncoding("utf-8");
-    process.stdin.on("data", (chunk: string) => {
-      data += chunk;
-    });
-    process.stdin.on("end", () => resolve(data));
-    setTimeout(() => resolve(data), 2000);
+    process.stdin.on("data", (chunk: string) => chunks.push(chunk));
+    process.stdin.on("end", () => resolve(chunks.join("")));
+    process.stdin.resume();
   });
 }
 
@@ -74,6 +77,8 @@ async function main() {
   const projectRoot = resolveProjectRoot({
     workspaceRoots: input.workspace_roots as string[] | undefined,
     cwd: (input.cwd as string) || undefined,
+    paths: extractPathsFromPayload(input),
+    conversationId: (input.conversation_id as string) || undefined,
   });
 
   const record = buildRecord(input);

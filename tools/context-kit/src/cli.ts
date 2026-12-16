@@ -136,6 +136,16 @@ function hooksJsonPatch(): Record<string, unknown> {
   };
 }
 
+function appendToFile(filePath: string, entry: string, header: string): void {
+  let content = "";
+  if (fs.existsSync(filePath)) content = fs.readFileSync(filePath, "utf-8");
+  if (content.includes(entry)) return;
+  fs.appendFileSync(
+    filePath,
+    (content.endsWith("\n") || content === "" ? "" : "\n") + header + entry + "\n",
+  );
+}
+
 function appendToGitignore(projectRoot: string, lines: string[]): void {
   const gitignorePath = path.join(projectRoot, ".gitignore");
   let content = "";
@@ -184,6 +194,13 @@ export function runInit(): void {
     ".context-kit/debug.log",
   ]);
   console.log("  Updated .gitignore");
+
+  appendToFile(
+    path.join(projectRoot, ".cursorignore"),
+    ".context-kit/repo-map.json",
+    "# context-kit — keep the large map out of agent context\n",
+  );
+  console.log("  Updated .cursorignore");
 
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports

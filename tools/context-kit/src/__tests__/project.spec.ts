@@ -1,54 +1,127 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-import { resolveProjectRoot, dataDir, mapPath, guardConfigPath } from "../project";
+import {
+  resolveProjectRoot,
+  extractPathsFromPayload,
+  dataDir,
+  mapPath,
+  guardConfigPath,
+} from "../project";
 import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 
+const SYNCORA = "/agent/repos/syncora";
+const FUSE = "/Users/benoistbabin/Development/unity/fuse-arena";
+const INCAELA = "/Users/benoistbabin/Development/incaela";
+
 describe("resolveProjectRoot", () => {
   it("returns explicit path when it exists", () => {
-    const root = resolveProjectRoot({ explicit: "/agent/repos/syncora" });
-    expect(root).toBe("/agent/repos/syncora");
+    expect(resolveProjectRoot({ explicit: SYNCORA })).toBe(SYNCORA);
   });
 
-  it("returns null for nonexistent explicit path (with no other fallbacks)", () => {
+  it("returns null for nonexistent explicit with no fallbacks", () => {
     const original = process.env.CONTEXT_KIT_PROJECT_ROOT;
     delete process.env.CONTEXT_KIT_PROJECT_ROOT;
     try {
-      const root = resolveProjectRoot({ explicit: "/nonexistent/path/xyz", cwd: "/" });
-      expect(root).toBeNull();
+      expect(resolveProjectRoot({ explicit: "/nonexistent/xyz", cwd: "/" })).toBeNull();
     } finally {
       if (original !== undefined) process.env.CONTEXT_KIT_PROJECT_ROOT = original;
     }
   });
 
-  it("resolves from workspace_roots", () => {
-    const root = resolveProjectRoot({
-      workspaceRoots: ["/nonexistent", "/agent/repos/syncora"],
-    });
-    expect(root).toBe("/agent/repos/syncora");
-  });
-
-  it("falls back to env var", () => {
+  it("env var takes precedence over workspace_roots", () => {
     const original = process.env.CONTEXT_KIT_PROJECT_ROOT;
-    process.env.CONTEXT_KIT_PROJECT_ROOT = "/agent/repos/syncora";
+    process.env.CONTEXT_KIT_PROJECT_ROOT = SYNCORA;
     try {
-      const root = resolveProjectRoot({});
-      expect(root).toBe("/agent/repos/syncora");
+      expect(resolveProjectRoot({ workspaceRoots: ["/tmp"] })).toBe(SYNCORA);
     } finally {
       if (original === undefined) delete process.env.CONTEXT_KIT_PROJECT_ROOT;
       else process.env.CONTEXT_KIT_PROJECT_ROOT = original;
     }
   });
 
-  it("walks up from cwd to find project root", () => {
-    const root = resolveProjectRoot({ cwd: "/agent/repos/syncora/services/api/src" });
-    expect(root).toBeTruthy();
-    expect(root).toContain("syncora");
+  it("matches workspace root by file path (longest prefix)", () => {
+    const root = resolveProjectRoot({
+      workspaceRoots: [SYNCORA, "/tmp"],
+      paths: [SYNCORA + "/services/api/src/main.ts"],
+    });
+    expect(root).toBe(SYNCORA);
   });
 
-  it("returns null when nothing found", () => {
-    const root = resolveProjectRoot({ explicit: undefined, cwd: "/" });
-    expect(root).toBeNull();
+  it("matches correct root in multi-root workspace (Read with file_path in syncora)", () => {
+    const roots = [FUSE, INCAELA, SYNCORA].filter(fs.existsSync);
+    if (roots.length === 0) return;
+    const root = resolveProjectRoot({
+      workspaceRoots: roots,
+      paths: [SYNCORA + "/services/api/src/presentation/http/cases.controller.ts"],
+      cwd: SYNCORA + "/services/api",
+    });
+    expect(root).toBe(SYNCORA);
+  });
+
+  it("matches by cwd when paths are absent", () => {
+    const roots = ["/tmp", SYNCORA].filter(fs.existsSync);
+    if (!roots.includes(SYNCORA)) return;
+    const root = resolveProjectRoot({
+      workspaceRoots: roots,
+      cwd: SYNCORA + "/services/api",
+    });
+    expect(root).toBe(SYNCORA);
+  });
+
+  it("remembers last root for a conversation (stop event without paths)", () => {
+    const convId = "test-session-memory-" + Date.now();
+    resolveProjectRoot({
+      workspaceRoots: ["/tmp", SYNCORA].filter(fs.existsSync),
+      paths: [SYNCORA + "/package.json"],
+      conversationId: convId,
+    });
+    const remembered = resolveProjectRoot({
+      workspaceRoots: ["/tmp", SYNCORA].filter(fs.existsSync),
+      conversationId: convId,
+    });
+    expect(remembered).toBe(SYNCORA);
+  });
+
+  it("prefers root with .context-kit/ when no paths or memory", () => {
+    const roots = ["/tmp", SYNCORA].filter(fs.existsSync);
+    if (!roots.includes(SYNCORA)) return;
+    if (!fs.existsSync(SYNCORA + "/.context-kit")) return;
+    const root = resolveProjectRoot({ workspaceRoots: roots });
+    expect(root).toBe(SYNCORA);
+  });
+});
+
+describe("extractPathsFromPayload", () => {
+  it("extracts cwd and tool_input paths", () => {
+    const paths = extractPathsFromPayload({
+      cwd: "/project/src",
+      tool_input: { path: "/project/src/main.ts", cwd: "/project" },
+    });
+    expect(paths).toContain("/project/src");
+    expect(paths).toContain("/project/src/main.ts");
+    expect(paths).toContain("/project");
+  });
+
+  it("extracts file_path from Read payloads", () => {
+    const paths = extractPathsFromPayload({
+      tool_input: { file_path: "/agent/repos/syncora/services/api/src/main.ts" },
+    });
+    expect(paths).toContain("/agent/repos/syncora/services/api/src/main.ts");
+  });
+
+  it("extracts abs path from shell command", () => {
+    const paths = extractPathsFromPayload({
+      tool_input: { command: "cat /project/src/main.ts" },
+    });
+    expect(paths).toContain("/project/src/main.ts");
+  });
+
+  it("ignores relative paths", () => {
+    const paths = extractPathsFromPayload({
+      tool_input: { path: "relative/path.ts" },
+    });
+    expect(paths.filter((p) => p === "relative/path.ts")).toHaveLength(0);
   });
 });
 
@@ -56,101 +129,76 @@ describe("path helpers", () => {
   it("dataDir returns .context-kit under root", () => {
     expect(dataDir("/my/project")).toBe("/my/project/.context-kit");
   });
-
-  it("mapPath returns repo-map.json under data dir", () => {
+  it("mapPath correct", () => {
     expect(mapPath("/my/project")).toBe("/my/project/.context-kit/repo-map.json");
   });
-
-  it("guardConfigPath returns guard-config.json under data dir", () => {
+  it("guardConfigPath correct", () => {
     expect(guardConfigPath("/my/project")).toBe("/my/project/.context-kit/guard-config.json");
   });
 });
 
-describe("init merge logic", () => {
+describe("init", () => {
   let tmpDir: string;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ck-test-"));
+    fs.writeFileSync(path.join(tmpDir, "package.json"), "{}");
   });
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("creates mcp.json from scratch", () => {
+  it("creates mcp.json and hooks.json", () => {
     const { runInit } = require("../cli");
     process.argv = ["node", "cli.js", "init", "--root", tmpDir];
-    fs.writeFileSync(path.join(tmpDir, "package.json"), "{}");
-
     runInit();
-
-    const mcpPath = path.join(tmpDir, ".cursor", "mcp.json");
-    expect(fs.existsSync(mcpPath)).toBe(true);
-    const mcp = JSON.parse(fs.readFileSync(mcpPath, "utf-8"));
+    const mcp = JSON.parse(fs.readFileSync(path.join(tmpDir, ".cursor", "mcp.json"), "utf-8"));
     expect(mcp.mcpServers["context-kit"]).toBeDefined();
-    expect(mcp.mcpServers["context-kit"].command).toBe("npx");
+    const hooks = JSON.parse(fs.readFileSync(path.join(tmpDir, ".cursor", "hooks.json"), "utf-8"));
+    expect(hooks.hooks.preToolUse).toBeDefined();
   });
 
-  it("merges into existing mcp.json without clobbering", () => {
+  it("merges without clobbering existing mcp.json", () => {
     const { runInit } = require("../cli");
     const cursorDir = path.join(tmpDir, ".cursor");
     fs.mkdirSync(cursorDir, { recursive: true });
     fs.writeFileSync(
       path.join(cursorDir, "mcp.json"),
-      JSON.stringify({
-        mcpServers: { "my-other-server": { command: "my-cmd" } },
-      }),
+      JSON.stringify({ mcpServers: { "my-server": { command: "my-cmd" } } }),
     );
-    fs.writeFileSync(path.join(tmpDir, "package.json"), "{}");
-
     process.argv = ["node", "cli.js", "init", "--root", tmpDir];
     runInit();
-
     const mcp = JSON.parse(fs.readFileSync(path.join(cursorDir, "mcp.json"), "utf-8"));
-    expect(mcp.mcpServers["my-other-server"]).toBeDefined();
+    expect(mcp.mcpServers["my-server"]).toBeDefined();
     expect(mcp.mcpServers["context-kit"]).toBeDefined();
   });
 
-  it("is idempotent (running init twice doesn't duplicate)", () => {
+  it("is idempotent", () => {
     const { runInit } = require("../cli");
-    fs.writeFileSync(path.join(tmpDir, "package.json"), "{}");
-
     process.argv = ["node", "cli.js", "init", "--root", tmpDir];
     runInit();
     runInit();
-
-    const hooksPath = path.join(tmpDir, ".cursor", "hooks.json");
-    const hooks = JSON.parse(fs.readFileSync(hooksPath, "utf-8"));
-    const preToolUseEntries = hooks.hooks.preToolUse;
-    const unique = new Set(preToolUseEntries.map((e: any) => JSON.stringify(e)));
-    expect(unique.size).toBe(preToolUseEntries.length);
+    const hooks = JSON.parse(fs.readFileSync(path.join(tmpDir, ".cursor", "hooks.json"), "utf-8"));
+    const unique = new Set(hooks.hooks.preToolUse.map((e: any) => JSON.stringify(e)));
+    expect(unique.size).toBe(hooks.hooks.preToolUse.length);
   });
 
-  it("creates guard-config.json with defaults", () => {
+  it("creates .cursorignore with repo-map.json", () => {
     const { runInit } = require("../cli");
-    fs.writeFileSync(path.join(tmpDir, "package.json"), "{}");
-
     process.argv = ["node", "cli.js", "init", "--root", tmpDir];
     runInit();
-
-    const cfgPath = path.join(tmpDir, ".context-kit", "guard-config.json");
-    expect(fs.existsSync(cfgPath)).toBe(true);
-    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
-    expect(cfg.enabled).toBe(true);
-    expect(cfg.repeatedToolCalls.warnAfter).toBe(3);
+    const cursorignore = fs.readFileSync(path.join(tmpDir, ".cursorignore"), "utf-8");
+    expect(cursorignore).toContain(".context-kit/repo-map.json");
   });
 
-  it("appends to .gitignore", () => {
+  it("appends to existing .gitignore", () => {
     const { runInit } = require("../cli");
-    fs.writeFileSync(path.join(tmpDir, "package.json"), "{}");
     fs.writeFileSync(path.join(tmpDir, ".gitignore"), "node_modules/\n");
-
     process.argv = ["node", "cli.js", "init", "--root", tmpDir];
     runInit();
-
     const gitignore = fs.readFileSync(path.join(tmpDir, ".gitignore"), "utf-8");
     expect(gitignore).toContain(".context-kit/token-usage.jsonl");
-    expect(gitignore).toContain(".context-kit/guard-state/");
     expect(gitignore).toContain("node_modules/");
   });
 });

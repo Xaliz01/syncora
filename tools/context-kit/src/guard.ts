@@ -31,6 +31,7 @@ import * as path from "path";
 import * as crypto from "crypto";
 import {
   resolveProjectRoot,
+  extractPathsFromPayload,
   guardConfigPath,
   tokenUsagePath,
   guardStateDir,
@@ -650,13 +651,11 @@ function logGuardEvent(
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
-    let data = "";
+    const chunks: string[] = [];
     process.stdin.setEncoding("utf-8");
-    process.stdin.on("data", (chunk: string) => {
-      data += chunk;
-    });
-    process.stdin.on("end", () => resolve(data));
-    setTimeout(() => resolve(data), 2000);
+    process.stdin.on("data", (chunk: string) => chunks.push(chunk));
+    process.stdin.on("end", () => resolve(chunks.join("")));
+    process.stdin.resume();
   });
 }
 
@@ -761,9 +760,12 @@ export function handleStop(
 }
 
 export function resolveProjectFromHookPayload(input: Record<string, unknown>): string | null {
-  const workspaceRoots = input.workspace_roots as string[] | undefined;
-  const cwd = (input.cwd as string) || undefined;
-  return resolveProjectRoot({ workspaceRoots, cwd });
+  return resolveProjectRoot({
+    workspaceRoots: input.workspace_roots as string[] | undefined,
+    cwd: (input.cwd as string) || undefined,
+    paths: extractPathsFromPayload(input),
+    conversationId: (input.conversation_id as string) || undefined,
+  });
 }
 
 async function main() {
