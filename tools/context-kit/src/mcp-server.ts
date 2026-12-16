@@ -476,6 +476,20 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
           bundle.sharedTypes.push({ name: t.name, kind: t.kind, file: t.file });
 
       bundle.files = Array.from(includedFiles).sort();
+
+      const snippets: Record<string, string> = {};
+      for (const file of bundle.files) {
+        snippets[file] = readFileSnippet(file, root);
+      }
+      bundle.snippets = snippets;
+
+      bundle.instruction = [
+        `CONTEXT BUNDLE for task: "${args.task}"`,
+        `${bundle.files.length} files identified. Work ONLY from these files.`,
+        `Do NOT Read or Grep other files unless a specific symbol is missing.`,
+        `Files: ${bundle.files.join(", ")}`,
+      ].join("\n");
+
       bundle.tokenEstimate = estimateTokens(JSON.stringify(bundle, null, 2));
       bundle.matchedKeywords = keywords;
       bundle.tokenBudget = tokenBudget;

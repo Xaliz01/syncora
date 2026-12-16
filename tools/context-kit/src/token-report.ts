@@ -168,6 +168,7 @@ interface ConvSummary {
   guardBlocks: number;
   inputTokens: number;
   outputTokens: number;
+  lastContextTokens: number;
   toolBreakdown: Record<string, number>;
   fileReadCounts: Record<string, number>;
   bundleUsed: boolean;
@@ -188,6 +189,7 @@ interface Summary {
   totalGuardWarns: number;
   totalGuardBlocks: number;
   totalToolBreakdown: Record<string, number>;
+  totalContextTokens: number;
   byConversation: Map<string, ConvSummary>;
   byDay: Map<string, DaySummary>;
   warnings: string[];
@@ -201,6 +203,7 @@ function summarize(records: AnyRecord[]): Summary {
     totalGuardWarns: 0,
     totalGuardBlocks: 0,
     totalToolBreakdown: {},
+    totalContextTokens: 0,
     byConversation: new Map(),
     byDay: new Map(),
     warnings: [],
@@ -223,6 +226,7 @@ function summarize(records: AnyRecord[]): Summary {
         guardBlocks: 0,
         inputTokens: 0,
         outputTokens: 0,
+        lastContextTokens: 0,
         toolBreakdown: {},
         fileReadCounts: {},
         bundleUsed: false,
@@ -258,6 +262,10 @@ function summarize(records: AnyRecord[]): Summary {
         ce.maxContextTokens = r.contextTokens;
       if (r.contextUsagePercent && r.contextUsagePercent > ce.maxContextPercent)
         ce.maxContextPercent = r.contextUsagePercent;
+      if (r.contextTokens) {
+        ce.lastContextTokens = r.contextTokens;
+        s.totalContextTokens = Math.max(s.totalContextTokens, r.contextTokens);
+      }
     }
 
     if (event === "stop" && r.status) ce.status = r.status;
@@ -308,6 +316,7 @@ function printReport(s: Summary) {
   console.log(`Total compactions:  ${fmt(s.totalCompactions)}`);
   console.log(`Guard warnings:     ${fmt(s.totalGuardWarns)}`);
   console.log(`Guard blocks:       ${fmt(s.totalGuardBlocks)}`);
+  if (s.totalContextTokens > 0) console.log(`Peak context tokens:${fmt(s.totalContextTokens)}`);
 
   if (Object.keys(s.totalToolBreakdown).length > 0) {
     console.log("\n── Tool Breakdown ──\n");
@@ -322,8 +331,9 @@ function printReport(s: Summary) {
       ce.guardWarns + ce.guardBlocks > 0 ? `${ce.guardWarns}w/${ce.guardBlocks}b` : "-";
     const bundle = ce.bundleUsed ? "YES" : "NO";
     console.log(`  ${id}`);
+    const ctxStr = ce.lastContextTokens > 0 ? fmt(ce.lastContextTokens) : "-";
     console.log(
-      `    Tools: ${ce.toolCalls}  Compacts: ${ce.compactions}  MaxCtx: ${ce.maxContextPercent || "-"}%  Guards: ${guards}  Bundle: ${bundle}  Status: ${ce.status || "-"}`,
+      `    Tools: ${ce.toolCalls}  Compacts: ${ce.compactions}  MaxCtx: ${ce.maxContextPercent || "-"}%  CtxTokens: ${ctxStr}  Guards: ${guards}  Bundle: ${bundle}  Status: ${ce.status || "-"}`,
     );
     if (Object.keys(ce.toolBreakdown).length > 0) {
       const tb = Object.entries(ce.toolBreakdown)

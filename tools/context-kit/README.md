@@ -14,6 +14,8 @@ npx @planwise/context-kit init --global
 
 That's it. Restart Cursor to load the MCP server and hooks.
 
+**Local development** (npm link, not published): run `context-kit` directly instead of `npx @planwise/context-kit`.
+
 ## What it does
 
 | Component         | Description                                                                           |
