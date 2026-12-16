@@ -24,6 +24,9 @@ export interface TokenRecord {
   contextTokens: number | null;
   contextWindowSize: number | null;
   contextUsagePercent: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
   status: string | null;
   toolName: string | null;
   toolDuration: number | null;
@@ -64,6 +67,9 @@ export function buildRecord(input: Record<string, unknown>): TokenRecord {
       typeof input.context_window_size === "number" ? input.context_window_size : null,
     contextUsagePercent:
       typeof input.context_usage_percent === "number" ? input.context_usage_percent : null,
+    inputTokens: typeof input.input_tokens === "number" ? input.input_tokens : null,
+    outputTokens: typeof input.output_tokens === "number" ? input.output_tokens : null,
+    cacheReadTokens: typeof input.cache_read_tokens === "number" ? input.cache_read_tokens : null,
     status: typeof input.status === "string" ? input.status : null,
     toolName: typeof input.tool_name === "string" ? input.tool_name : null,
     toolDuration: typeof input.duration === "number" ? input.duration : null,

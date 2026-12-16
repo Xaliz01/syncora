@@ -439,61 +439,97 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
 
       scored.sort((a, b) => b.score - a.score);
 
-      const bundle: any = { files: [], schemas: [], routes: [], providers: [], sharedTypes: [] };
+      const bundle: any = {
+        files: [],
+        schemas: [],
+        routes: [],
+        providers: [],
+        sharedTypes: [],
+        snippets: {},
+      };
       const includedFiles = new Set<string>();
-      let currentTokens = 0;
-      const trimmed: string[] = [];
+      let trimmedCount = 0;
+
+      const metaBudget = Math.floor(tokenBudget * 0.5);
 
       for (const entry of scored) {
         if (includedFiles.has(entry.file)) continue;
-        const entryJson = JSON.stringify(entry);
-        const entryTokens = estimateTokens(entryJson);
-        if (currentTokens + entryTokens > tokenBudget && includedFiles.size > 0) {
-          trimmed.push(entry.file);
+        const file = entry.file;
+
+        const trial: any = {
+          schemas: [...bundle.schemas],
+          routes: [...bundle.routes],
+          providers: [...bundle.providers],
+          sharedTypes: [...bundle.sharedTypes],
+        };
+        for (const s of map.schemas)
+          if (s.file === file)
+            trial.schemas.push({
+              name: s.name,
+              collection: s.collection,
+              fields: s.fields.map((f: any) => f.name),
+            });
+        for (const p of map.providers)
+          if (p.file === file) trial.providers.push({ name: p.name, kind: p.kind, file: p.file });
+        for (const c of map.controllers)
+          if (c.file === file)
+            trial.routes.push(
+              ...c.routes.map((r: any) => ({
+                method: r.method,
+                path: c.basePath + (r.path ? "/" + r.path : ""),
+                handler: r.handler,
+              })),
+            );
+        for (const t of map.sharedTypes)
+          if (t.file === file) trial.sharedTypes.push({ name: t.name, file: t.file });
+
+        const trialBundle = {
+          ...bundle,
+          schemas: trial.schemas,
+          routes: trial.routes,
+          providers: trial.providers,
+          sharedTypes: trial.sharedTypes,
+          files: [...Array.from(includedFiles), file],
+        };
+        if (estimateTokens(JSON.stringify(trialBundle)) > metaBudget && includedFiles.size > 0) {
+          trimmedCount++;
           continue;
         }
-        includedFiles.add(entry.file);
-        currentTokens += entryTokens;
-      }
 
-      for (const s of map.schemas)
-        if (includedFiles.has(s.file))
-          bundle.schemas.push({ name: s.name, collection: s.collection, fields: s.fields });
-      for (const p of map.providers) if (includedFiles.has(p.file)) bundle.providers.push(p);
-      for (const ctrl of map.controllers)
-        for (const r of ctrl.routes) {
-          if (includedFiles.has(ctrl.file)) {
-            bundle.routes.push({
-              method: r.method,
-              path: ctrl.basePath + (r.path ? "/" + r.path : ""),
-              handler: `${ctrl.name}.${r.handler}`,
-              permissions: r.permissions,
-            });
-          }
-        }
-      for (const t of map.sharedTypes)
-        if (includedFiles.has(t.file))
-          bundle.sharedTypes.push({ name: t.name, kind: t.kind, file: t.file });
+        bundle.schemas = trial.schemas;
+        bundle.routes = trial.routes;
+        bundle.providers = trial.providers;
+        bundle.sharedTypes = trial.sharedTypes;
+        includedFiles.add(file);
+      }
 
       bundle.files = Array.from(includedFiles).sort();
 
-      const snippets: Record<string, string> = {};
-      for (const file of bundle.files) {
-        snippets[file] = readFileSnippet(file, root);
-      }
-      bundle.snippets = snippets;
-
-      bundle.instruction = [
-        `CONTEXT BUNDLE for task: "${args.task}"`,
-        `${bundle.files.length} files identified. Work ONLY from these files.`,
-        `Do NOT Read or Grep other files unless a specific symbol is missing.`,
-        `Files: ${bundle.files.join(", ")}`,
-      ].join("\n");
-
-      bundle.tokenEstimate = estimateTokens(JSON.stringify(bundle, null, 2));
+      bundle.instruction = `CONTEXT BUNDLE for task: "${args.task}"\n${bundle.files.length} files. Work ONLY from these files.\nFiles: ${bundle.files.join(", ")}`;
       bundle.matchedKeywords = keywords;
       bundle.tokenBudget = tokenBudget;
-      if (trimmed.length > 0) bundle.trimmedFiles = trimmed.length;
+      const snippets: Record<string, string> = {};
+      bundle.snippets = snippets;
+      for (const file of bundle.files) {
+        const preSize = estimateTokens(JSON.stringify(bundle));
+        if (preSize >= tokenBudget - 300) break;
+        const content = readFileSnippet(file, root);
+        const remaining = tokenBudget - preSize - 300;
+        if (remaining <= 50) break;
+        if (content.length <= 400) {
+          snippets[file] = content;
+        } else {
+          const maxChars = Math.min(Math.floor(remaining * 3.5), 1000);
+          if (maxChars > 80) snippets[file] = content.slice(0, maxChars) + "\n… [Read full file]";
+        }
+        if (estimateTokens(JSON.stringify(bundle)) >= tokenBudget - 100) {
+          delete snippets[file];
+          break;
+        }
+      }
+
+      bundle.tokenEstimate = estimateTokens(JSON.stringify(bundle));
+      if (trimmedCount > 0) bundle.trimmedFiles = trimmedCount;
       return bundle;
     }
 

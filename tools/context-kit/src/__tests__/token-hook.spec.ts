@@ -41,6 +41,35 @@ describe("token-hook buildRecord", () => {
     expect(record.loopCount).toBe(2);
   });
 
+  it("extracts input_tokens, output_tokens, cache_read_tokens from stop payload", () => {
+    const input = {
+      hook_event_name: "stop",
+      conversation_id: "conv-real",
+      model: "claude-sonnet-4-20250514",
+      status: "completed",
+      loop_count: 0,
+      input_tokens: 924961,
+      output_tokens: 45230,
+      cache_read_tokens: 712000,
+    };
+    const record = buildRecord(input);
+
+    expect(record.inputTokens).toBe(924961);
+    expect(record.outputTokens).toBe(45230);
+    expect(record.cacheReadTokens).toBe(712000);
+  });
+
+  it("handles stop payload without token fields", () => {
+    const record = buildRecord({
+      hook_event_name: "stop",
+      conversation_id: "conv-no-tokens",
+      status: "completed",
+    });
+    expect(record.inputTokens).toBeNull();
+    expect(record.outputTokens).toBeNull();
+    expect(record.cacheReadTokens).toBeNull();
+  });
+
   it("extracts postToolUse fields correctly", () => {
     const input = {
       hook_event_name: "postToolUse",

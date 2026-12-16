@@ -190,3 +190,47 @@ describe("build_context_bundle relevance (via scoring)", () => {
     );
   });
 });
+
+describe("build_context_bundle token budget", () => {
+  it("stays under the default 7000-token budget on the live repo", () => {
+    const { execSync } = require("child_process");
+    const projectRoot = "/agent/repos/syncora";
+    const mapPath = require("path").join(projectRoot, ".context-kit", "repo-map.json");
+    if (!require("fs").existsSync(mapPath)) return;
+
+    const input = [
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { roots: [{ uri: `file://${projectRoot}` }] },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "build_context_bundle",
+          arguments: {
+            task: "ajouter un champ testContextBuilder sur les interventions",
+            projectRoot,
+          },
+        },
+      }),
+    ].join("\n");
+
+    const out = execSync(`echo '${input.replace(/'/g, "'\\''")}' | node dist/mcp-server.js`, {
+      cwd: require("path").join(__dirname, "..", ".."),
+      encoding: "utf-8",
+      timeout: 5000,
+    });
+
+    const lines = out.trim().split("\n");
+    const last = JSON.parse(lines[lines.length - 1]);
+    const result = JSON.parse(last.result.content[0].text);
+    expect(result.tokenEstimate).toBeLessThanOrEqual(7000);
+    expect(result.files.length).toBeGreaterThan(0);
+    expect(result.snippets).toBeDefined();
+    expect(result.instruction).toBeDefined();
+  });
+});
