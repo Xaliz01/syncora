@@ -170,6 +170,7 @@ interface ConvSummary {
   outputTokens: number;
   cacheReadTokens: number;
   lastContextTokens: number;
+  terminalPollReads: number;
   toolBreakdown: Record<string, number>;
   fileReadCounts: Record<string, number>;
   bundleUsed: boolean;
@@ -235,6 +236,7 @@ function summarize(records: AnyRecord[]): Summary {
         outputTokens: 0,
         cacheReadTokens: 0,
         lastContextTokens: 0,
+        terminalPollReads: 0,
         toolBreakdown: {},
         fileReadCounts: {},
         bundleUsed: false,
@@ -257,7 +259,16 @@ function summarize(records: AnyRecord[]): Summary {
       const tn = r.toolName || "unknown";
       s.totalToolBreakdown[tn] = (s.totalToolBreakdown[tn] || 0) + 1;
       ce.toolBreakdown[tn] = (ce.toolBreakdown[tn] || 0) + 1;
-      if (r.filePath) ce.fileReadCounts[r.filePath] = (ce.fileReadCounts[r.filePath] || 0) + 1;
+      if (r.filePath) {
+        const isTermPoll = /[/\\]\.cursor[/\\]projects[/\\][^/\\]+[/\\]terminals[/\\]/.test(
+          r.filePath,
+        );
+        if (isTermPoll) {
+          ce.terminalPollReads++;
+        } else {
+          ce.fileReadCounts[r.filePath] = (ce.fileReadCounts[r.filePath] || 0) + 1;
+        }
+      }
       if (r.mcpServerName?.includes("context-kit") || tn.includes("build_context_bundle"))
         ce.bundleUsed = true;
     }
@@ -360,8 +371,9 @@ function printReport(s: Summary) {
     const inTok = ce.inputTokens > 0 ? fmt(ce.inputTokens) : "-";
     const outTok = ce.outputTokens > 0 ? fmt(ce.outputTokens) : "-";
     const cacheTok = ce.cacheReadTokens > 0 ? fmt(ce.cacheReadTokens) : "-";
+    const termPoll = ce.terminalPollReads > 0 ? `TermPoll: ${ce.terminalPollReads}  ` : "";
     console.log(
-      `    Tools: ${ce.toolCalls}  In: ${inTok}  Out: ${outTok}  Cache: ${cacheTok}  MaxCtx: ${ce.maxContextPercent || "-"}%  Guards: ${guards}  Bundle: ${bundle}  Status: ${ce.status || "-"}`,
+      `    Tools: ${ce.toolCalls}  In: ${inTok}  Out: ${outTok}  Cache: ${cacheTok}  ${termPoll}MaxCtx: ${ce.maxContextPercent || "-"}%  Guards: ${guards}  Bundle: ${bundle}  Status: ${ce.status || "-"}`,
     );
     if (Object.keys(ce.toolBreakdown).length > 0) {
       const tb = Object.entries(ce.toolBreakdown)

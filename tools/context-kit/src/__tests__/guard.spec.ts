@@ -24,6 +24,8 @@ import {
   resolveProjectFromHookPayload,
   checkBundleFirst,
   checkExplorationBudget,
+  checkTerminalPolling,
+  isTerminalPollPath,
 } from "../guard";
 import * as fs from "fs";
 import * as path from "path";
@@ -69,6 +71,7 @@ function freshState(overrides?: Partial<SessionState>): SessionState {
     startedAt: new Date().toISOString(),
     toolCallCount: 0,
     readGrepCount: 0,
+    terminalPollCount: 0,
     bundleServed: false,
     filesRead: {},
     warnedFlags: {},
@@ -931,5 +934,82 @@ describe("checkExplorationBudget", () => {
     for (let i = 0; i < 5; i++)
       checkExplorationBudget(cfg, state, { tool_name: "Read", tool_input: { path: "/project/" } });
     expect(state.filesRead["/project/"]).toBeUndefined();
+  });
+
+  it("excludes terminal poll files from exploration count", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    for (let i = 0; i < 20; i++)
+      checkExplorationBudget(cfg, state, {
+        tool_name: "Read",
+        tool_input: { path: "/Users/me/.cursor/projects/proj/terminals/12345.txt" },
+      });
+    expect(state.readGrepCount).toBe(0);
+  });
+});
+
+describe("isTerminalPollPath", () => {
+  it("matches Cursor terminal file paths", () => {
+    expect(isTerminalPollPath("/Users/me/.cursor/projects/syncora/terminals/885537.txt")).toBe(
+      true,
+    );
+    expect(isTerminalPollPath("/home/user/.cursor/projects/p/terminals/1.txt")).toBe(true);
+  });
+
+  it("does not match regular files", () => {
+    expect(isTerminalPollPath("/project/src/main.ts")).toBe(false);
+    expect(isTerminalPollPath("/Users/me/.cursor/hooks.json")).toBe(false);
+  });
+});
+
+describe("checkTerminalPolling", () => {
+  it("returns ok for non-terminal reads", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    expect(
+      checkTerminalPolling(cfg, state, { tool_name: "Read", tool_input: { path: "/src/main.ts" } })
+        .level,
+    ).toBe("ok");
+    expect(state.terminalPollCount).toBe(0);
+  });
+
+  it("counts terminal file reads", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    checkTerminalPolling(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: "/Users/me/.cursor/projects/p/terminals/1.txt" },
+    });
+    expect(state.terminalPollCount).toBe(1);
+  });
+
+  it("warns once after 10 polls", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    const termPath = "/Users/me/.cursor/projects/p/terminals/885537.txt";
+    for (let i = 0; i < 9; i++)
+      checkTerminalPolling(cfg, state, { tool_name: "Read", tool_input: { path: termPath } });
+    expect(state.terminalPollCount).toBe(9);
+
+    const r = checkTerminalPolling(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: termPath },
+    });
+    expect(r.level).toBe("warn");
+    expect(r.message).toContain("terminal");
+
+    const r2 = checkTerminalPolling(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: termPath },
+    });
+    expect(r2.level).toBe("ok");
+  });
+
+  it("ignores Shell and Grep tools", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    expect(checkTerminalPolling(cfg, state, { tool_name: "Shell" }).level).toBe("ok");
+    expect(checkTerminalPolling(cfg, state, { tool_name: "Grep" }).level).toBe("ok");
+    expect(state.terminalPollCount).toBe(0);
   });
 });

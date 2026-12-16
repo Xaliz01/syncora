@@ -92,6 +92,7 @@ export interface SessionState {
   startedAt: string;
   toolCallCount: number;
   readGrepCount: number;
+  terminalPollCount: number;
   bundleServed: boolean;
   filesRead: Record<string, number>;
   warnedFlags: Record<string, boolean>;
@@ -206,6 +207,7 @@ export function loadState(conversationId: string, projectRoot?: string): Session
         startedAt: loaded.startedAt || new Date().toISOString(),
         toolCallCount: loaded.toolCallCount || 0,
         readGrepCount: loaded.readGrepCount || 0,
+        terminalPollCount: loaded.terminalPollCount || 0,
         bundleServed: loaded.bundleServed || false,
         filesRead: loaded.filesRead || {},
         warnedFlags: loaded.warnedFlags || {},
@@ -232,6 +234,7 @@ function freshState(conversationId: string): SessionState {
     startedAt: new Date().toISOString(),
     toolCallCount: 0,
     readGrepCount: 0,
+    terminalPollCount: 0,
     bundleServed: false,
     filesRead: {},
     warnedFlags: {},
@@ -604,6 +607,39 @@ export function checkBundleFirst(
   return { level: "ok", detector: "bundle_first", message: "" };
 }
 
+const TERMINAL_PATH_RE = /[/\\]\.cursor[/\\]projects[/\\][^/\\]+[/\\]terminals[/\\]/;
+
+export function isTerminalPollPath(filePath: string): boolean {
+  return TERMINAL_PATH_RE.test(filePath);
+}
+
+export function checkTerminalPolling(
+  config: GuardConfig,
+  state: SessionState,
+  input: Record<string, unknown>,
+): GuardResult {
+  const toolName = ((input.tool_name as string) || "").toLowerCase();
+  if (toolName !== "read" && toolName !== "read_file")
+    return { level: "ok", detector: "terminal_polling", message: "" };
+
+  const ti = input.tool_input as Record<string, unknown> | undefined;
+  const filePath = (ti?.path as string) || (ti?.file_path as string) || "";
+  if (!isTerminalPollPath(filePath))
+    return { level: "ok", detector: "terminal_polling", message: "" };
+
+  state.terminalPollCount++;
+
+  if (state.terminalPollCount >= 10) {
+    return warnOnce(state, "terminal_polling", {
+      level: "warn",
+      detector: "terminal_polling",
+      message: `You have polled terminal output files ${state.terminalPollCount} times. Run long commands blocking with a timeout (e.g. Shell with block_until_ms) and read the result once, instead of polling the terminal file.`,
+    });
+  }
+
+  return { level: "ok", detector: "terminal_polling", message: "" };
+}
+
 export function checkExplorationBudget(
   config: GuardConfig,
   state: SessionState,
@@ -616,10 +652,13 @@ export function checkExplorationBudget(
   if (!READ_GREP_TOOLS.has(toolName))
     return { level: "ok", detector: "exploration_budget", message: "" };
 
-  state.readGrepCount++;
-
   const ti = input.tool_input as Record<string, unknown> | undefined;
   const filePath = (ti?.path as string) || (ti?.file_path as string) || "";
+
+  if (isTerminalPollPath(filePath))
+    return { level: "ok", detector: "exploration_budget", message: "" };
+
+  state.readGrepCount++;
   if (filePath && !filePath.endsWith("/") && filePath.includes(".")) {
     state.filesRead[filePath] = (state.filesRead[filePath] || 0) + 1;
     const readCount = state.filesRead[filePath];
@@ -786,6 +825,7 @@ export function handlePreToolUse(
   projectRoot?: string,
 ): Record<string, unknown> {
   const results: GuardResult[] = [];
+  results.push(checkTerminalPolling(config, state, input));
   results.push(checkBundleFirst(config, state, input));
   results.push(checkExplorationBudget(config, state, input));
   results.push(checkRepeatedToolCalls(config, state, input));

@@ -212,6 +212,8 @@ export function runInit(): void {
           "2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.",
           "3. If a specific symbol is missing from the bundle, use `get_schema`, `get_module`, `get_route`, `get_dto`, or `get_provider`. Only then use Grep for a targeted search.",
           "",
+          "Run long commands (tests, build) blocking with a timeout and read the result once. Never poll terminal output files repeatedly.",
+          "",
         ].join("\n"),
       );
       console.log("  Created .cursor/rules/context-kit.mdc");
