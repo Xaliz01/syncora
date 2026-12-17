@@ -251,12 +251,12 @@ const TOOL_DEFS = [
         task: { type: "string", description: "Natural-language task description" },
         tokenBudget: {
           type: "number",
-          description: "Token budget for the bundle (default 7000).",
+          description: "Token budget for the bundle (default 4000). A larger number is ignored.",
         },
         maxFiles: {
           type: "number",
           description:
-            "Omit this. The server returns at most 12 files (the project guard-config cap). A smaller number narrows the bundle. A larger number is ignored.",
+            "Omit this. The server returns at most the configured cap (default 8). A smaller number narrows the bundle. A larger number is ignored.",
         },
         ...PROJECT_ROOT_PROP,
       },
@@ -757,8 +757,24 @@ function isLocalCollaborator(file: string, anchorStem: string): boolean {
   return related;
 }
 
-export const DEFAULT_BUNDLE_TOKEN_BUDGET = 7000;
-export const DEFAULT_BUNDLE_MAX_FILES = 12;
+export const DEFAULT_BUNDLE_TOKEN_BUDGET = 4000;
+export const DEFAULT_BUNDLE_MAX_FILES = 8;
+
+export function allToolsEnabled(
+  argv: readonly string[] = process.argv,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.CONTEXT_KIT_ALL_TOOLS === "1" || argv.includes("--all-tools");
+}
+
+/** Default registration is the bundle only. The other tools stay available with --all-tools. */
+export function listedTools(
+  argv: readonly string[] = process.argv,
+  env: NodeJS.ProcessEnv = process.env,
+): typeof TOOL_DEFS {
+  if (allToolsEnabled(argv, env)) return TOOL_DEFS;
+  return TOOL_DEFS.filter((tool) => tool.name === "build_context_bundle");
+}
 export const CORE_FILE_SCORE = 8;
 export const MAX_SCHEMA_FILES = 3;
 export const MAX_ACCESS_FILES = 2;
@@ -2209,17 +2225,19 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
         refreshInstruction();
       }
 
-      bundle.relatedTests = bundle.files
+      const relatedTests = bundle.files
         .map((file: string) => ({ source: file, tests: findRelatedTests(root, file) }))
         .filter((entry: { tests: string[] }) => entry.tests.length > 0);
+      if (relatedTests.length > 0) bundle.relatedTests = relatedTests;
       refreshInstruction();
       while (
-        bundle.relatedTests.length > 0 &&
+        bundle.relatedTests?.length > 0 &&
         estimateTokens(JSON.stringify(bundle)) > tokenBudget
       ) {
         bundle.relatedTests.pop();
         refreshInstruction();
       }
+      if (bundle.relatedTests?.length === 0) delete bundle.relatedTests;
 
       const migrations = findRelatedMigrations(root, args.task || "", keywords);
       if (migrations.length > 0) {
@@ -2235,6 +2253,10 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
         if (bundle.relatedMigrations.length === 0) delete bundle.relatedMigrations;
       }
 
+      while (bundle.symbols?.length > 0 && estimateTokens(JSON.stringify(bundle)) > tokenBudget) {
+        bundle.symbols.pop();
+        refreshInstruction();
+      }
       bundle.tokenEstimate = estimateTokens(JSON.stringify(bundle));
       if (trimmedCount > 0) bundle.trimmedFiles = trimmedCount;
       return bundle;
@@ -2280,7 +2302,7 @@ function handleMessage(msg: any) {
   if (method === "notifications/initialized") return;
 
   if (method === "tools/list") {
-    return sendJson({ jsonrpc: "2.0", id, result: { tools: TOOL_DEFS } });
+    return sendJson({ jsonrpc: "2.0", id, result: { tools: listedTools() } });
   }
 
   if (method === "tools/call") {

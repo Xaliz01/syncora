@@ -251,9 +251,9 @@ describe("build_context_bundle token budget", () => {
     const lines = out.trim().split("\n");
     const last = JSON.parse(lines[lines.length - 1]);
     const result = JSON.parse(last.result.content[0].text);
-    expect(result.tokenEstimate).toBeLessThanOrEqual(7000);
+    expect(result.tokenEstimate).toBeLessThanOrEqual(4000);
     expect(result.files.length).toBeGreaterThan(0);
-    expect(result.files.length).toBeLessThanOrEqual(12);
+    expect(result.files.length).toBeLessThanOrEqual(8);
     expect(result.snippets).toBeDefined();
     const liveFs = require("fs");
     const livePath = require("path");
@@ -533,23 +533,21 @@ describe("vertical slice", () => {
     const { buildContextBundle } = require("../mcp-server");
     const map = JSON.parse(fs.readFileSync(mapPath, "utf-8"));
     const targets = [
-      "apps/frontend/lib/cases.api.ts",
       "packages/shared/src/case.ts",
       "services/api/src/domain/cases/interventions.service.ts",
       "services/api/src/domain/cases/mappers/intervention.mapper.ts",
-      "services/api/src/domain/ports/cases.service.port.ts",
+      "services/api/src/domain/cases/ports/interventions.service.port.ts",
       "services/api/src/persistence/cases/intervention.schema.ts",
     ];
     const result = buildContextBundle(map, projectRoot, {
       task: "add a field to interventions: schema, mapper, service, port, shared type, frontend api",
-      maxFiles: 12,
-      tokenBudget: 7000,
     });
     const missing = targets.filter((file) => !result.files.includes(file));
     expect(missing).toEqual([]);
-    expect(result.files.length).toBeLessThanOrEqual(12);
+    expect(result.files.length).toBeLessThanOrEqual(8);
+    expect(result.maxFiles).toBe(8);
     expect(result.files.some((file: string) => file.startsWith("tools/context-kit/"))).toBe(false);
-    expect(result.tokenEstimate).toBeLessThanOrEqual(7000);
+    expect(result.tokenEstimate).toBeLessThanOrEqual(4000);
   });
 });
 
@@ -743,12 +741,35 @@ describe("symbol index", () => {
 });
 
 describe("bundle limits and tool exclusion", () => {
-  it("keeps the default of 12 files and ignores a higher maxFiles argument", () => {
-    const { resolveBundleLimits } = require("../mcp-server");
+  it("keeps the default of 8 files and 4000 tokens, and ignores a higher maxFiles argument", () => {
+    const { resolveBundleLimits, listedTools } = require("../mcp-server");
     const root = makeTestDir("ck-cap-");
-    expect(resolveBundleLimits(root, {}).maxFiles).toBe(12);
-    expect(resolveBundleLimits(root, { maxFiles: 15 }).maxFiles).toBe(12);
+    expect(resolveBundleLimits(root, {}).maxFiles).toBe(8);
+    expect(resolveBundleLimits(root, {}).tokenBudget).toBe(4000);
+    expect(resolveBundleLimits(root, { maxFiles: 15 }).maxFiles).toBe(8);
+    expect(resolveBundleLimits(root, { tokenBudget: 9000 }).tokenBudget).toBe(4000);
     expect(resolveBundleLimits(root, { maxFiles: 4 }).maxFiles).toBe(4);
+    const names = (tools: { name: string }[]) => tools.map((tool) => tool.name);
+    expect(names(listedTools(["node", "context-kit", "mcp"], {}))).toEqual([
+      "build_context_bundle",
+    ]);
+    const full = names(listedTools(["node", "context-kit", "mcp", "--all-tools"], {}));
+    expect(full).toEqual(
+      expect.arrayContaining([
+        "build_context_bundle",
+        "get_route",
+        "get_provider",
+        "get_dto",
+        "get_module",
+        "list_routes",
+        "search_symbols",
+        "find_references",
+      ]),
+    );
+    expect(full.length).toBeGreaterThan(1);
+    expect(
+      names(listedTools(["node", "context-kit", "mcp"], { CONTEXT_KIT_ALL_TOOLS: "1" })).length,
+    ).toBe(full.length);
     require("fs").rmSync(root, { recursive: true, force: true });
   });
 

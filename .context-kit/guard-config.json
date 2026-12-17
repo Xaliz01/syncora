@@ -72,7 +72,7 @@
     "markerMaxAgeMs": 7200000
   },
   "bundle": {
-    "maxFiles": 12,
-    "tokenBudget": 7000
+    "maxFiles": 8,
+    "tokenBudget": 4000
   }
 }

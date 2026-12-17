@@ -3,12 +3,12 @@
  * context-kit CLI.
  *
  * Usage:
- *   context-kit init [--root <path>] [--global] [--git-hooks]
+ *   context-kit init [--root <path>] [--global] [--git-hooks] [--guards-only]
  *   context-kit install-git-hooks [--root <path>]
  *   context-kit generate-map [--root <path>]
  *   context-kit refresh-map [--root <path>]
  *   context-kit token-report [--root <path>] [--sample] [--csv <file>]
- *   context-kit mcp          (starts MCP server on stdio)
+ *   context-kit mcp [--all-tools]   (stdio; default tool is build_context_bundle)
  *   context-kit guard        (hook entry point, reads stdin)
  *   context-kit token-hook   (hook entry point, reads stdin)
  */
@@ -135,7 +135,7 @@ const DEFAULT_GUARD_CONFIG = {
   },
   terminalPolling: { warnAfter: 10, blockAfter: 15 },
   bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
-  bundle: { maxFiles: 12, tokenBudget: 7000 },
+  bundle: { maxFiles: 8, tokenBudget: 4000 },
   autoRefreshMapOnStop: true,
 };
 
@@ -200,10 +200,26 @@ function appendToGitignore(projectRoot: string, lines: string[]): void {
   fs.appendFileSync(gitignorePath, section);
 }
 
-export function runInit(opts?: { root?: string; global?: boolean; gitHooks?: boolean }): void {
+export const CONTEXT_KIT_RULE =
+  [
+    "---",
+    'description: "Call build_context_bundle once, then use normal file tools"',
+    "alwaysApply: true",
+    "---",
+    "",
+    "Call `build_context_bundle` once at the start of a task (default budget about 4000 tokens), then work with Read, Grep, and edits. Keep tests targeted during iteration.",
+  ].join("\n") + "\n";
+
+export function runInit(opts?: {
+  root?: string;
+  global?: boolean;
+  gitHooks?: boolean;
+  guardsOnly?: boolean;
+}): void {
   const rootArg = opts?.root ?? getArg("--root");
   const isGlobal = opts?.global ?? hasFlag("--global");
   const gitHooks = opts?.gitHooks ?? hasFlag("--git-hooks");
+  const guardsOnly = opts?.guardsOnly ?? hasFlag("--guards-only");
   const projectRoot = resolveProjectRoot({ explicit: rootArg }) || process.cwd();
 
   console.log(`Initializing context-kit in ${projectRoot}`);
@@ -227,45 +243,24 @@ export function runInit(opts?: { root?: string; global?: boolean; gitHooks?: boo
   if (isGlobal) {
     const home = process.env.HOME || process.env.USERPROFILE || "";
     const cursorDir = path.join(home, ".cursor");
-    if (mergeJsonFile(path.join(cursorDir, "mcp.json"), mcpJsonPatch()))
+    if (!guardsOnly && mergeJsonFile(path.join(cursorDir, "mcp.json"), mcpJsonPatch()))
       console.log("  Merged ~/.cursor/mcp.json");
     if (mergeJsonFile(path.join(cursorDir, "hooks.json"), hooksJsonPatch()))
       console.log("  Merged ~/.cursor/hooks.json");
   } else {
     const cursorDir = path.join(projectRoot, ".cursor");
-    if (mergeJsonFile(path.join(cursorDir, "mcp.json"), mcpJsonPatch()))
+    if (!guardsOnly && mergeJsonFile(path.join(cursorDir, "mcp.json"), mcpJsonPatch()))
       console.log(`  Merged .cursor/mcp.json`);
     if (mergeJsonFile(path.join(cursorDir, "hooks.json"), hooksJsonPatch()))
       console.log(`  Merged .cursor/hooks.json`);
   }
 
-  if (!isGlobal) {
+  if (!isGlobal && !guardsOnly) {
     const rulePath = path.join(projectRoot, ".cursor", "rules", "context-kit.mdc");
     if (!fs.existsSync(rulePath)) {
       const wrote = tryWrite(rulePath, () => {
         fs.mkdirSync(path.dirname(rulePath), { recursive: true });
-        fs.writeFileSync(
-          rulePath,
-          [
-            "---",
-            'description: "Context Kit — call build_context_bundle before any Read/Grep"',
-            "alwaysApply: true",
-            "---",
-            "",
-            "# Context Kit — mandatory workflow",
-            "",
-            "## BEFORE any code change",
-            "",
-            "1. **Call `build_context_bundle` once** at the start of the task (MCP tool, server `context-kit`) with your task description and `projectRoot` = the workspace absolute path. Then edit or read the files it returns. Do not call the bundle again for the same task.",
-            "2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.",
-            "3. Call `get_route`, `search_symbols`, or `get_provider` only for existing code you need to inspect. Do not call them for a symbol or endpoint you are about to create. For an existing type or provider, call `get_dto` or `get_provider` once with `names` (up to 20). `get_route` returns the method body for an existing handler and accepts several routes in one call (`routes` or `paths`). Prefer `find_references` over repeated Grep calls.",
-            "",
-            "Run a long command with a blocking wait or the await tool, and read the result once. Never poll terminal output files while a command is still running. When it has finished, read the output once. Do not run unit tests or end-to-end tests at the end of a change unless the user explicitly asks for them. The developer launches those suites manually.",
-            "Trust the bundle snippets and its symbol index. Do not re-read a file already included unless it was modified. Prefer `find_references` over repeated Grep calls.",
-            "Plan the change for each file, then apply it in one complete edit. Do not rewrite the same file in many small steps.",
-            "",
-          ].join("\n"),
-        );
+        fs.writeFileSync(rulePath, CONTEXT_KIT_RULE);
       });
       if (wrote) console.log("  Created .cursor/rules/context-kit.mdc");
     }
@@ -285,6 +280,7 @@ export function runInit(opts?: { root?: string; global?: boolean; gitHooks?: boo
   }
 
   if (
+    !guardsOnly &&
     tryWrite(".cursorignore", () =>
       appendToFile(
         path.join(projectRoot, ".cursorignore"),
@@ -296,15 +292,17 @@ export function runInit(opts?: { root?: string; global?: boolean; gitHooks?: boo
     console.log("  Updated .cursorignore");
   }
 
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { runGenerateMap } = require("./generate-map");
-    runGenerateMap(projectRoot);
-  } catch (e: any) {
-    if (e.message?.includes("tsconfig")) {
-      console.log("  No tsconfig.json found — skipping map generation (run manually later).");
-    } else {
-      console.log(`  Map generation failed: ${e.message}`);
+  if (!guardsOnly) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { runGenerateMap } = require("./generate-map");
+      runGenerateMap(projectRoot);
+    } catch (e: any) {
+      if (e.message?.includes("tsconfig")) {
+        console.log("  No tsconfig.json found — skipping map generation (run manually later).");
+      } else {
+        console.log(`  Map generation failed: ${e.message}`);
+      }
     }
   }
 
@@ -315,11 +313,15 @@ export function runInit(opts?: { root?: string; global?: boolean; gitHooks?: boo
     } catch (err) {
       console.log(`  Git hooks not installed: ${(err as Error).message}`);
     }
-  } else {
+  } else if (!guardsOnly) {
     console.log("  Tip: context-kit init --git-hooks  or  context-kit install-git-hooks");
   }
 
-  console.log("\nDone. Restart Cursor to load the MCP server and hooks.");
+  console.log(
+    guardsOnly
+      ? "\nDone. Restart Cursor to load the hooks."
+      : "\nDone. Restart Cursor to load the MCP server and hooks.",
+  );
 }
 
 export function main(): void {
@@ -378,12 +380,12 @@ export function main(): void {
       console.log(`context-kit — Cursor context builder & session guard
 
 Usage:
-  context-kit init [--root <path>] [--global] [--git-hooks]   Set up a project
+  context-kit init [--root <path>] [--global] [--git-hooks] [--guards-only]   Set up a project
   context-kit install-git-hooks [--root <path>]  Refresh the map after checkout or merge
   context-kit generate-map [--root <path>]       Generate/update repo map
   context-kit refresh-map [--root <path>]        Generate the map unless one is already running
   context-kit token-report [--root <path>]       Print token usage report
-  context-kit mcp                                Start MCP server (stdio)
+  context-kit mcp [--all-tools]                 Start MCP server (stdio; one tool unless --all-tools)
   context-kit guard                              Guard hook entry (stdin)
   context-kit token-hook                         Token hook entry (stdin)
 `);

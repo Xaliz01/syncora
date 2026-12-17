@@ -315,21 +315,34 @@ describe("init", () => {
     const content = fs.readFileSync(rulePath, "utf-8");
     expect(content).toContain("alwaysApply: true");
     expect(content).toContain("---");
-    expect(content).toContain("build_context_bundle");
-    expect(content).toContain("await tool");
-    expect(content).toContain("Never poll terminal output files");
-    expect(content).toContain("unless it was modified");
-    expect(content).toContain("one complete edit");
-    expect(content).toContain("several routes in one call");
     expect(content).toContain("build_context_bundle` once");
-    expect(content).toContain("about to create");
-    expect(content).toContain("search_symbols");
-    expect(content).toContain("Prefer `find_references`");
-    expect(content).toContain("names");
-    expect(content).toContain("Do not run unit tests or end-to-end tests");
-    expect(content).toContain("The developer launches those suites manually.");
+    expect(content).toContain("4000");
+    expect(content).toContain("targeted during iteration");
+    expect(content.trimEnd().split("\n").length).toBeLessThanOrEqual(10);
+    expect(content).not.toContain("search_symbols");
+    expect(content).not.toContain("get_route");
+    expect(content).not.toContain("get_provider");
+    expect(content).not.toContain("find_references");
     expect(content).not.toContain("own verification rules");
-    expect(content).not.toContain("Do not run the whole repository suite");
+  });
+
+  it("installs hooks only when --guards-only is set", () => {
+    const { runInit } = require("../cli");
+    runInit({ root: tmpDir, guardsOnly: true });
+    expect(fs.existsSync(path.join(tmpDir, ".cursor", "hooks.json"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".context-kit", "guard-config.json"))).toBe(true);
+    const hooks = JSON.parse(fs.readFileSync(path.join(tmpDir, ".cursor", "hooks.json"), "utf-8"));
+    expect(
+      hooks.hooks.preToolUse.some((hook: { command: string }) => hook.command.includes("guard")),
+    ).toBe(true);
+    expect(
+      hooks.hooks.postToolUse.some((hook: { command: string }) =>
+        hook.command.includes("token-hook"),
+      ),
+    ).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".cursor", "mcp.json"))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, ".cursor", "rules", "context-kit.mdc"))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, ".context-kit", "repo-map.json"))).toBe(false);
   });
 
   it("includes beforeMCPExecution with guard in hooks.json", () => {
