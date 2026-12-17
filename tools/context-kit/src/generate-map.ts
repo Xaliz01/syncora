@@ -55,12 +55,27 @@ export interface SharedTypeInfo {
   members: string[];
 }
 
+/** `{ provide, useClass }` pair from a Nest module. */
+export interface ProviderBinding {
+  token: string;
+  useClass: string;
+  file: string;
+}
+
+/** A class that extends or implements another named type. */
+export interface TypeImplementation {
+  abstract: string;
+  implementation: string;
+  file: string;
+}
+
 export interface ModuleInfo {
   name: string;
   file: string;
   imports: string[];
   controllers: string[];
   providers: string[];
+  bindings: ProviderBinding[];
 }
 
 export interface RepoMap {
@@ -71,10 +86,22 @@ export interface RepoMap {
   providers: ProviderInfo[];
   schemas: SchemaInfo[];
   sharedTypes: SharedTypeInfo[];
+  /** Flat list of module `{ provide, useClass }` bindings. */
+  bindings: ProviderBinding[];
+  /** `extends` / `implements` links from a concrete class to its port or base. */
+  implementations: TypeImplementation[];
 }
 
 function rel(absPath: string, root: string): string {
   return path.relative(root, absPath).replace(/\\/g, "/");
+}
+
+/** Last identifier in a decorator expression, without quotes. */
+export function identifierName(text: string): string {
+  const trimmed = text.trim().replace(/^['"`]|['"`]$/g, "");
+  const tail = trimmed.split(".").pop() || trimmed;
+  const match = tail.match(/^[A-Za-z_$][\w$]*/);
+  return match ? match[0] : "";
 }
 
 const HTTP_METHODS = new Set(["Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "All"]);
@@ -172,6 +199,7 @@ function scanModules(project: Project, root: string): ModuleInfo[] {
         imports: [],
         controllers: [],
         providers: [],
+        bindings: [],
       };
       const args = moduleDec.getArguments();
       if (args.length > 0 && Node.isObjectLiteralExpression(args[0])) {
@@ -184,11 +212,21 @@ function scanModules(project: Project, root: string): ModuleInfo[] {
               const values = init.getElements().map((e) => {
                 if (Node.isObjectLiteralExpression(e)) {
                   const useCls = e.getProperty("useClass");
-                  if (useCls && Node.isPropertyAssignment(useCls))
-                    return useCls.getInitializer()?.getText() || e.getText();
                   const provide = e.getProperty("provide");
-                  if (provide && Node.isPropertyAssignment(provide))
-                    return provide.getInitializer()?.getText() || e.getText();
+                  const useName =
+                    useCls && Node.isPropertyAssignment(useCls)
+                      ? identifierName(useCls.getInitializer()?.getText() || "")
+                      : "";
+                  const tokenName =
+                    provide && Node.isPropertyAssignment(provide)
+                      ? identifierName(provide.getInitializer()?.getText() || "")
+                      : "";
+                  if (propName === "providers" && tokenName && useName) {
+                    info.bindings.push({ token: tokenName, useClass: useName, file: info.file });
+                  }
+                  if (useName) return useName;
+                  if (tokenName) return tokenName;
+                  return e.getText();
                 }
                 return e.getText();
               });
@@ -247,6 +285,32 @@ function scanProviders(project: Project, root: string): ProviderInfo[] {
     }
   }
   return providers;
+}
+
+export function scanImplementations(project: Project, root: string): TypeImplementation[] {
+  const found: TypeImplementation[] = [];
+  const seen = new Set<string>();
+  for (const file of project.getSourceFiles()) {
+    const fp = file.getFilePath();
+    if (fp.includes("__tests__") || fp.includes(".spec.")) continue;
+    for (const cls of file.getClasses()) {
+      const name = cls.getName();
+      if (!name) continue;
+      const bases: string[] = [];
+      const ext = cls.getExtends();
+      if (ext) bases.push(identifierName(ext.getExpression().getText()));
+      for (const impl of cls.getImplements())
+        bases.push(identifierName(impl.getExpression().getText()));
+      for (const abstract of bases) {
+        if (!abstract) continue;
+        const key = `${abstract}->${name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        found.push({ abstract, implementation: name, file: rel(fp, root) });
+      }
+    }
+  }
+  return found;
 }
 
 function scanSchemas(project: Project, root: string): SchemaInfo[] {
@@ -379,6 +443,12 @@ export function generateMarkdown(map: RepoMap): string {
     for (const p of list) lines.push(`- ${p.name} — \`${p.file}\``);
     lines.push("");
   }
+  if (map.bindings?.length) {
+    lines.push("## Bindings\n");
+    for (const binding of map.bindings)
+      lines.push(`- \`${binding.token}\` → \`${binding.useClass}\` — \`${binding.file}\``);
+    lines.push("");
+  }
   return lines.join("\n");
 }
 
@@ -433,14 +503,17 @@ export function generateMap(projectRoot: string): RepoMap {
     if (!sourceFiles.includes(sf)) project.removeSourceFile(sf);
   }
 
+  const modules = scanModules(project, projectRoot);
   return {
     generatedAt: new Date().toISOString(),
     root: projectRoot,
-    modules: scanModules(project, projectRoot),
+    modules,
     controllers: scanControllers(project, projectRoot),
     providers: scanProviders(project, projectRoot),
     schemas: scanSchemas(project, projectRoot),
     sharedTypes: scanSharedTypes(project, projectRoot),
+    bindings: modules.flatMap((mod) => mod.bindings || []),
+    implementations: scanImplementations(project, projectRoot),
   };
 }
 

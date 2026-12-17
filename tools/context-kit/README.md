@@ -38,6 +38,8 @@ Every tool accepts an optional `projectRoot` param (the absolute workspace path)
 | `get_dto`              | One type, or up to 20 via `names`               |
 | `get_provider`         | Source, file, and line range; one or up to 20   |
 | `get_schema`           | Mongoose schema with fields                     |
+| `search_symbols`       | Map search by name and kind                     |
+| `find_references`      | File and line of an exact symbol                |
 | `build_context_bundle` | Capped file list, full content for top files    |
 
 ## Multi-root workspaces

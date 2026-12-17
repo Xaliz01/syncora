@@ -393,6 +393,39 @@ function isReadTool(name: string | null | undefined): boolean {
   return tool === "read" || tool === "read_file";
 }
 
+/** Cursor's edit tool emits a Read, then a Write on the same file a moment later. */
+export const EDIT_PAIR_WINDOW_MS = 500;
+
+function conversationKey(record: AnyRecord): string {
+  return record.conversationId || record.conversation_id || "unknown";
+}
+
+export function editPairedReads(records: AnyRecord[]): Set<AnyRecord> {
+  const paired = new Set<AnyRecord>();
+  for (let i = 0; i < records.length; i++) {
+    const read = records[i];
+    if (!isReadTool(read.toolName) || !read.filePath) continue;
+    const readAt = Date.parse(read.timestamp || "");
+    if (Number.isNaN(readAt)) continue;
+    const conv = conversationKey(read);
+    for (let j = 0; j < records.length; j++) {
+      if (i === j) continue;
+      const next = records[j];
+      if ((next.toolName || "").toLowerCase() !== "write" || next.filePath !== read.filePath)
+        continue;
+      if (conversationKey(next) !== conv) continue;
+      const nextAt = Date.parse(next.timestamp || "");
+      if (Number.isNaN(nextAt)) continue;
+      const delta = nextAt - readAt;
+      if (delta >= 0 && delta <= EDIT_PAIR_WINDOW_MS) {
+        paired.add(read);
+        break;
+      }
+    }
+  }
+  return paired;
+}
+
 function isWriteTool(name: string | null | undefined): boolean {
   const tool = (name || "").toLowerCase();
   return (
@@ -407,6 +440,7 @@ function isWriteTool(name: string | null | undefined): boolean {
 
 export function summarize(records: AnyRecord[]): Summary {
   records = prepareUsageRecords(records);
+  const pairedReads = editPairedReads(records);
   const bundleFilesByConv = new Map<string, Set<string>>();
   for (const record of records) {
     if (record.event !== "mcp" || !record.toolName?.includes("build_context_bundle")) continue;
@@ -478,7 +512,7 @@ export function summarize(records: AnyRecord[]): Summary {
     const de = s.byDay.get(day)!;
     de.events++;
 
-    if (event === "postToolUse" || r.toolName) {
+    if ((event === "postToolUse" || r.toolName) && !pairedReads.has(r)) {
       s.totalToolCalls++;
       ce.toolCalls++;
       de.toolCalls++;

@@ -205,6 +205,43 @@ const TOOL_DEFS = [
     },
   },
   {
+    name: "search_symbols",
+    description:
+      "Search the repo map for modules, controllers, routes, providers, schemas, and shared types. Returns compact matches (name, kind, file, and route or member info). Prefer this over Grep. Pass projectRoot.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        query: { type: "string", description: "Name or path fragment to match" },
+        kind: {
+          type: "string",
+          description:
+            "Optional filter: module, controller, route, service, port, mapper, guard, interceptor, scheduler, schema, or type",
+        },
+        limit: { type: "number", description: "Maximum matches. Default 20." },
+        ...PROJECT_ROOT_PROP,
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "find_references",
+    description:
+      "Find exact references to a class, port, DTO, function, or constant. Returns file, line, and a trimmed snippet. Prefer this over repeated Grep. Pass projectRoot.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        symbol: { type: "string", description: "Exact symbol name to find" },
+        scope: {
+          type: "string",
+          description: "Optional directory under the project root to scan",
+        },
+        limit: { type: "number", description: "Maximum references. Default 25." },
+        ...PROJECT_ROOT_PROP,
+      },
+      required: ["symbol"],
+    },
+  },
+  {
     name: "build_context_bundle",
     description:
       "Given a task description, return only the minimal files, signatures, and schema info needed. Includes a token estimate. Pass projectRoot.",
@@ -289,6 +326,21 @@ const STOP_WORDS = new Set([
   "persistence",
   "domain",
   "backend",
+  "organization",
+  "organisation",
+  "tenant",
+  "workspace",
+  "access",
+  "control",
+  "controls",
+  "response",
+  "types",
+  "endpoint",
+  "summary",
+  "summaries",
+  "associated",
+  "linked",
+  "respect",
   "layer",
   "each",
   "into",
@@ -708,6 +760,80 @@ function isLocalCollaborator(file: string, anchorStem: string): boolean {
 export const DEFAULT_BUNDLE_TOKEN_BUDGET = 7000;
 export const DEFAULT_BUNDLE_MAX_FILES = 12;
 export const CORE_FILE_SCORE = 8;
+export const MAX_SCHEMA_FILES = 3;
+export const MAX_ACCESS_FILES = 2;
+
+const ACCESS_STEMS = new Set(["permission", "access", "guard", "auth", "role", "scope"]);
+
+export function taskMentionsAccess(task: string): boolean {
+  const tokens = foldAccents(task.toLowerCase()).split(/[^a-z0-9]+/);
+  return tokens.some((token) => {
+    if (!token) return false;
+    const stem = token.endsWith("s") ? token.slice(0, -1) : token;
+    if (ACCESS_STEMS.has(token) || ACCESS_STEMS.has(stem)) return true;
+    return token === "authentication" || token === "authorization" || token === "authorisation";
+  });
+}
+
+export function isSharedPath(filePath: string): boolean {
+  return filePath
+    .replace(/\\/g, "/")
+    .split("/")
+    .some((part) => part === "shared");
+}
+
+export function domainKey(filePath: string): string {
+  const dirs = filePath.replace(/\\/g, "/").split("/").slice(0, -1);
+  let key = "root";
+  for (const dir of dirs) {
+    const stem = fileStem(dir);
+    if (stem.length < 3 || ROLE_DIRS.has(dir.toLowerCase()) || ROLE_DIRS.has(stem)) continue;
+    key = stem;
+  }
+  return key;
+}
+
+export function isSchemaFile(filePath: string, schemaFiles?: ReadonlySet<string>): boolean {
+  const normalized = filePath.replace(/\\/g, "/");
+  if (normalized.endsWith(".schema.ts")) return true;
+  return !!schemaFiles && (schemaFiles.has(normalized) || schemaFiles.has(filePath));
+}
+
+function diversifyDomains<T extends { file: string; score: number }>(ranked: T[]): T[] {
+  const best = new Map<string, number>();
+  for (const entry of ranked) {
+    if (entry.score <= 0) continue;
+    const key = domainKey(entry.file);
+    best.set(key, Math.max(best.get(key) || 0, entry.score));
+  }
+  const top = Math.max(0, ...best.values());
+  if (top <= 0) return ranked;
+  const floor = top * 0.7;
+  const keys = [...best.entries()]
+    .filter(([, score]) => score >= floor)
+    .sort((a, b) => b[1] - a[1])
+    .map(([key]) => key);
+  if (keys.length < 2) return ranked;
+  const pools = new Map<string, T[]>(keys.map((key) => [key, []]));
+  const rest: T[] = [];
+  for (const entry of ranked) {
+    const pool = pools.get(domainKey(entry.file));
+    if (pool && entry.score >= floor) pool.push(entry);
+    else rest.push(entry);
+  }
+  const mixed: T[] = [];
+  let pending = true;
+  while (pending) {
+    pending = false;
+    for (const key of keys) {
+      const pool = pools.get(key);
+      if (!pool || pool.length === 0) continue;
+      mixed.push(pool.shift()!);
+      pending = true;
+    }
+  }
+  return [...mixed, ...rest];
+}
 
 interface FileSlice {
   file: string;
@@ -721,6 +847,7 @@ interface FileSlice {
 export function partitionBundleFiles(
   scored: { file: string; score: number }[],
   maxFiles: number,
+  options?: { schemaFiles?: ReadonlySet<string> },
 ): {
   selected: { file: string; score: number }[];
   core: string[];
@@ -728,21 +855,118 @@ export function partitionBundleFiles(
   trimmedFiles: number;
 } {
   const cap = Math.min(30, Math.max(1, Math.floor(maxFiles) || DEFAULT_BUNDLE_MAX_FILES));
-  const ranked: { file: string; score: number }[] = [];
-  const seen = new Set<string>();
-  const sorted = [...scored].sort((a, b) => b.score - a.score);
-  for (const entry of sorted) {
-    if (entry.score <= 0 || seen.has(entry.file)) continue;
-    seen.add(entry.file);
-    ranked.push(entry);
+  const best = new Map<string, { file: string; score: number }>();
+  for (const entry of scored) {
+    if (entry.score <= 0) continue;
+    const prev = best.get(entry.file);
+    if (!prev || entry.score > prev.score)
+      best.set(entry.file, { file: entry.file, score: entry.score });
   }
-  const selected = ranked.slice(0, cap);
+  const ranked = diversifyDomains([...best.values()].sort((a, b) => b.score - a.score));
+  const selected: { file: string; score: number }[] = [];
+  let schemas = 0;
+  for (const entry of ranked) {
+    if (selected.length >= cap) break;
+    if (isSchemaFile(entry.file, options?.schemaFiles)) {
+      if (schemas >= MAX_SCHEMA_FILES) continue;
+      schemas++;
+    }
+    selected.push(entry);
+  }
   return {
     selected,
     core: selected.filter((e) => e.score >= CORE_FILE_SCORE).map((e) => e.file),
     alsoRelevant: selected.filter((e) => e.score < CORE_FILE_SCORE).map((e) => e.file),
     trimmedFiles: ranked.length - selected.length,
   };
+}
+
+function providerNameByFile(map: any): Map<string, { name: string; kind?: string }[]> {
+  const byFile = new Map<string, { name: string; kind?: string }[]>();
+  for (const provider of map.providers || []) {
+    const list = byFile.get(provider.file) || [];
+    list.push({ name: provider.name, kind: provider.kind });
+    byFile.set(provider.file, list);
+  }
+  return byFile;
+}
+
+/** When a port or its concrete class is relevant, keep both sides of the binding. */
+export function expandBindings(scored: ScoredFile[], map: any): void {
+  const present = new Map<string, number>();
+  for (const entry of scored) {
+    if (entry.score <= 0) continue;
+    present.set(entry.file, Math.max(present.get(entry.file) || 0, entry.score));
+  }
+  const nameToFile = new Map<string, string>();
+  for (const provider of map.providers || []) nameToFile.set(provider.name, provider.file);
+  const namesPresent = new Set<string>();
+  for (const [file, providers] of providerNameByFile(map)) {
+    if ((present.get(file) || 0) <= 0) continue;
+    for (const provider of providers) namesPresent.add(provider.name);
+  }
+  const add = (file: string | undefined, source: string) => {
+    if (!file) return;
+    scored.push({ file, score: 9, source });
+  };
+  const bindings = [
+    ...(map.bindings || []),
+    ...(map.modules || []).flatMap(
+      (mod: { bindings?: { token: string; useClass: string; file: string }[] }) =>
+        mod.bindings || [],
+    ),
+  ];
+  for (const binding of bindings) {
+    const tokenFile = nameToFile.get(binding.token);
+    const implFile = nameToFile.get(binding.useClass);
+    if (!namesPresent.has(binding.token) && !namesPresent.has(binding.useClass)) continue;
+    add(tokenFile, `binding:${binding.token}`);
+    add(implFile, `binding:${binding.useClass}`);
+  }
+  for (const impl of map.implementations || []) {
+    const abstractFile = nameToFile.get(impl.abstract);
+    const implFile = impl.file || nameToFile.get(impl.implementation);
+    const abstractHit =
+      namesPresent.has(impl.abstract) || (!!abstractFile && namesPresent.has(impl.abstract));
+    const implHit = namesPresent.has(impl.implementation);
+    if (!abstractHit && !implHit) continue;
+    add(abstractFile, `impl:${impl.abstract}`);
+    add(implFile, `impl:${impl.implementation}`);
+  }
+}
+
+/** Add at most two guard or permission files when the task is about access control. */
+export function boostAccessFiles(
+  scored: ScoredFile[],
+  map: any,
+  task: string,
+  keywords: string[],
+): void {
+  if (!taskMentionsAccess(task)) return;
+  const candidates: { file: string; rank: number }[] = [];
+  const seen = new Set<string>();
+  const consider = (file: string, name: string, kind?: string) => {
+    if (!file || seen.has(file)) return;
+    const blob = `${name} ${file} ${kind || ""}`.toLowerCase();
+    const relevant = kind === "guard" || /permission|guard|access/.test(blob);
+    if (!relevant) return;
+    seen.add(file);
+    let rank = kind === "guard" ? 3 : 1;
+    if (blob.includes("permission")) rank += 6;
+    if (blob.includes("guard")) rank += 1;
+    if (blob.includes("access")) rank += 2;
+    for (const keyword of keywords) {
+      if (keyword.length >= 4 && blob.includes(keyword)) rank += 2;
+    }
+    candidates.push({ file, rank });
+  };
+  for (const provider of map.providers || []) consider(provider.file, provider.name, provider.kind);
+  for (const shared of map.sharedTypes || []) consider(shared.file, shared.name, shared.kind);
+  for (const mod of map.modules || []) consider(mod.file, mod.name, "module");
+  candidates.sort((a, b) => b.rank - a.rank);
+  for (const hit of candidates.slice(0, MAX_ACCESS_FILES)) {
+    scored.push({ file: hit.file, score: 8, source: `access:${hit.file}` });
+  }
 }
 
 export function attachCoreSnippets(
@@ -1495,6 +1719,153 @@ function scoreTextMatch(text: string, keywords: string[], weights?: Map<string, 
   return score;
 }
 
+export function searchSymbols(
+  map: any,
+  args: { query?: string; kind?: string; limit?: number },
+): { matches?: any[]; error?: string } {
+  const query = (args.query || "").trim().toLowerCase();
+  if (!query) return { error: "query is required" };
+  const kind = (args.kind || "").trim().toLowerCase();
+  const limit = Math.min(50, Math.max(1, Math.floor(args.limit || 20)));
+  const matches: any[] = [];
+  const hit = (...parts: string[]) => parts.some((part) => part.toLowerCase().includes(query));
+  const push = (item: any) => {
+    if (matches.length < limit) matches.push(item);
+  };
+  const want = (value: string) => !kind || kind === value;
+
+  if (want("module")) {
+    for (const mod of map.modules || []) {
+      if (!hit(mod.name || "", mod.file || "")) continue;
+      push({ name: mod.name, kind: "module", file: mod.file });
+    }
+  }
+  if (want("controller")) {
+    for (const ctrl of map.controllers || []) {
+      if (!hit(ctrl.name || "", ctrl.file || "", ctrl.basePath || "")) continue;
+      push({ name: ctrl.name, kind: "controller", file: ctrl.file, basePath: ctrl.basePath });
+    }
+  }
+  if (want("route")) {
+    for (const ctrl of map.controllers || []) {
+      for (const route of ctrl.routes || []) {
+        const fullPath = ctrl.basePath + (route.path ? "/" + route.path : "");
+        if (!hit(route.handler || "", fullPath, ctrl.name || "")) continue;
+        push({
+          name: route.handler,
+          kind: "route",
+          file: ctrl.file,
+          method: route.method,
+          path: fullPath,
+          permissions: route.permissions || [],
+        });
+      }
+    }
+  }
+  const providerKinds = new Set([
+    "service",
+    "port",
+    "mapper",
+    "guard",
+    "interceptor",
+    "scheduler",
+    "other",
+  ]);
+  if (want("provider") || providerKinds.has(kind)) {
+    for (const provider of map.providers || []) {
+      if (kind && kind !== "provider" && provider.kind !== kind) continue;
+      if (!hit(provider.name || "", provider.file || "")) continue;
+      push({ name: provider.name, kind: provider.kind, file: provider.file });
+    }
+  }
+  if (want("schema")) {
+    for (const schema of map.schemas || []) {
+      if (!hit(schema.name || "", schema.collection || "", schema.file || "")) continue;
+      push({
+        name: schema.name,
+        kind: "schema",
+        file: schema.file,
+        collection: schema.collection,
+        fields: (schema.fields || []).slice(0, 8).map((field: { name?: string }) => field.name),
+      });
+    }
+  }
+  if (want("type") || want("dto") || want("shared")) {
+    for (const shared of map.sharedTypes || []) {
+      if (!hit(shared.name || "", shared.file || "")) continue;
+      push({
+        name: shared.name,
+        kind: shared.kind || "type",
+        file: shared.file,
+        members: (shared.members || []).slice(0, 8),
+      });
+    }
+  }
+  return { matches };
+}
+
+const REFERENCE_SKIP = new Set(["node_modules", "dist", ".next", "coverage", ".context-kit"]);
+
+export function findReferences(
+  root: string,
+  args: { symbol?: string; scope?: string; limit?: number },
+): {
+  symbol?: string;
+  references?: { file: string; line: number; text: string }[];
+  error?: string;
+} {
+  const symbol = (args.symbol || "").trim();
+  if (!symbol) return { error: "symbol is required" };
+  const limit = Math.min(100, Math.max(1, Math.floor(args.limit || 25)));
+  const scopeRel = (args.scope || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const scopeAbs = path.resolve(root, scopeRel);
+  const rootAbs = path.resolve(root);
+  if (scopeAbs !== rootAbs && !scopeAbs.startsWith(rootAbs + path.sep)) {
+    return { error: "scope must stay inside the project root" };
+  }
+  const pattern = new RegExp(`\\b${escapeRegExp(symbol)}\\b`);
+  const references: { file: string; line: number; text: string }[] = [];
+
+  const walk = (dir: string) => {
+    if (references.length >= limit) return;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (references.length >= limit) return;
+      if (REFERENCE_SKIP.has(entry.name)) continue;
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+        continue;
+      }
+      if (!entry.isFile() || !/\.(tsx?|jsx?|mjs|cjs)$/.test(entry.name)) continue;
+      let text = "";
+      try {
+        text = fs.readFileSync(abs, "utf-8");
+      } catch {
+        continue;
+      }
+      const lines = text.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        if (!pattern.test(lines[i])) continue;
+        references.push({
+          file: path.relative(rootAbs, abs).split(path.sep).join("/"),
+          line: i + 1,
+          text: lines[i].trim().slice(0, 200),
+        });
+        if (references.length >= limit) return;
+      }
+    }
+  };
+
+  walk(scopeAbs);
+  return { symbol, references };
+}
+
 function dispatch(map: any, root: string, tool: string, args: any): any {
   switch (tool) {
     case "list_modules":
@@ -1553,10 +1924,18 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
     case "get_provider":
       return lookupProviders(map, root, args);
 
+    case "search_symbols":
+      return searchSymbols(map, args);
+
+    case "find_references":
+      return findReferences(root, args);
+
     case "build_context_bundle": {
-      const keywords = extractKeywords((args.task || "").toLowerCase());
+      const task = args.task || "";
+      const keywords = extractKeywords(task.toLowerCase());
       const weights = keywordWeights(map, keywords);
-      if (keywords.length === 0)
+      const accessQuery = taskMentionsAccess(task);
+      if (keywords.length === 0 && !accessQuery)
         return {
           files: [],
           schemas: [],
@@ -1596,7 +1975,12 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
         }
       }
       for (const t of map.sharedTypes) {
-        const sc = scoreEntityMatch(t.name, keywords, weights);
+        const nameScore = scoreEntityMatch(t.name, keywords, weights);
+        const stemScore = isSharedPath(t.file)
+          ? scoreEntityMatch(fileStem(t.file), keywords, weights)
+          : 0;
+        let sc = Math.max(nameScore, stemScore);
+        if (isSharedPath(t.file) && sc >= 5) sc = Math.max(sc, CORE_FILE_SCORE);
         if (sc > 0) scored.push({ file: t.file, score: sc, source: `type:${t.name}` });
       }
 
@@ -1620,7 +2004,9 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
         }
       }
 
-      expandVerticalSlice(scored, map, root, keywords);
+      if (keywords.length > 0) expandVerticalSlice(scored, map, root, keywords);
+      expandBindings(scored, map);
+      boostAccessFiles(scored, map, task, keywords);
       dropToolOwned(
         scored,
         root,
@@ -1631,7 +2017,10 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       scored.sort((a, b) => b.score - a.score);
 
       const { maxFiles, tokenBudget } = resolveBundleLimits(root, args);
-      const partitioned = partitionBundleFiles(scored, maxFiles);
+      const schemaFiles = new Set<string>(
+        (map.schemas || []).map((schema: { file?: string }) => schema.file || ""),
+      );
+      const partitioned = partitionBundleFiles(scored, maxFiles, { schemaFiles });
       let trimmedCount = partitioned.trimmedFiles;
       const slices = partitioned.selected.map((entry) => fileSlice(map, entry.file, entry.score));
       const kept: FileSlice[] = [];

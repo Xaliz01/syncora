@@ -1,4 +1,9 @@
-import { formatConversationDetail, prepareUsageRecords, summarize } from "../token-report";
+import {
+  editPairedReads,
+  formatConversationDetail,
+  prepareUsageRecords,
+  summarize,
+} from "../token-report";
 
 describe("MCP report dedupe and attribution", () => {
   it("merges a server event with the hook event and keeps the conversation", () => {
@@ -455,5 +460,81 @@ describe("MCP report dedupe and attribution", () => {
     ]);
     expect(summary.byConversation.get("unknown")?.bundleUsed).toBe(true);
     expect(summary.byConversation.get("c1")?.bundleUsed).toBeFalsy();
+  });
+
+  it("drops a Read that Cursor emits just before a Write on the same file", () => {
+    const filePath = "domain/widgets/widgets.service.ts";
+    const records = [
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "mcp",
+        conversationId: "c1",
+        toolName: "build_context_bundle",
+        fileCount: 1,
+        tokenEstimate: 100,
+        files: [filePath],
+      },
+      {
+        timestamp: "2026-12-16T10:00:01.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath,
+      },
+      {
+        timestamp: "2026-12-16T10:00:01.120Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Write",
+        filePath,
+      },
+      {
+        timestamp: "2026-12-16T10:00:02.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath: "domain/widgets/other.ts",
+      },
+      {
+        timestamp: "2026-12-16T10:00:03.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath,
+      },
+      {
+        timestamp: "2026-12-16T10:00:03.800Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Write",
+        filePath,
+      },
+      {
+        timestamp: "2026-12-16T10:00:05.000Z",
+        event: "postToolUse",
+        conversationId: "other",
+        toolName: "Read",
+        filePath,
+      },
+      {
+        timestamp: "2026-12-16T10:00:05.100Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Write",
+        filePath,
+      },
+    ];
+    expect(editPairedReads(records).size).toBe(1);
+    const summary = summarize(records);
+    const conv = summary.byConversation.get("c1")!;
+    expect(conv.toolBreakdown["Read"]).toBe(2);
+    expect(conv.toolBreakdown["Write"]).toBe(3);
+    expect(conv.fileReadCounts[filePath]).toBe(1);
+    expect(conv.readsInBundle).toBe(1);
+    expect(conv.readsOutBundle).toBe(1);
+    expect(conv.maxUnchangedReads[filePath] || 0).toBeLessThan(3);
+    expect(summary.warnings.some((warning) => warning.includes("re-read unchanged"))).toBe(false);
+    const detail = formatConversationDetail(conv);
+    expect(detail).toContain("Reads: 1in/1out");
   });
 });
