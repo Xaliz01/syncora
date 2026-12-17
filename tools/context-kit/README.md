@@ -29,18 +29,18 @@ That's it. Restart Cursor to load the MCP server and hooks.
 
 Every tool accepts an optional `projectRoot` param (the absolute workspace path). The tool descriptions tell the agent to pass it. Fallbacks: MCP roots > `CONTEXT_KIT_PROJECT_ROOT` env > walk up from cwd.
 
-| Tool                   | Description                                     |
-| ---------------------- | ----------------------------------------------- |
-| `list_modules`         | NestJS modules with counts                      |
-| `get_module`           | Module details: imports, controllers, providers |
-| `list_routes`          | HTTP routes, filterable by method/path          |
-| `get_route`            | Handler body and line range; one or many routes |
-| `get_dto`              | One type, or up to 20 via `names`               |
-| `get_provider`         | Source, file, and line range; one or up to 20   |
-| `get_schema`           | Mongoose schema with fields                     |
-| `search_symbols`       | Map search by name and kind                     |
-| `find_references`      | File and line of an exact symbol                |
-| `build_context_bundle` | Capped file list, full content for top files    |
+| Tool                   | Description                                                              |
+| ---------------------- | ------------------------------------------------------------------------ |
+| `list_modules`         | NestJS modules with counts                                               |
+| `get_module`           | Module details: imports, controllers, providers                          |
+| `list_routes`          | HTTP routes, filterable by method/path                                   |
+| `get_route`            | Handler body and line range; one or many routes                          |
+| `get_dto`              | One type, or up to 20 via `names`                                        |
+| `get_provider`         | Source, file, and line range; one or up to 20                            |
+| `get_schema`           | Mongoose schema with fields                                              |
+| `search_symbols`       | Map search for methods, handlers, and fields; falls back to a `.ts` scan |
+| `find_references`      | File and line of an exact symbol                                         |
+| `build_context_bundle` | Capped file list, full content for top files                             |
 
 ## Multi-root workspaces
 

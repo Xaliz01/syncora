@@ -321,8 +321,10 @@ describe("init", () => {
     expect(content).toContain("unless it was modified");
     expect(content).toContain("one complete edit");
     expect(content).toContain("several routes in one call");
+    expect(content).toContain("build_context_bundle` once");
+    expect(content).toContain("about to create");
     expect(content).toContain("search_symbols");
-    expect(content).toContain("find_references");
+    expect(content).toContain("Prefer `find_references`");
     expect(content).toContain("names");
     expect(content).toContain("Do not run unit tests or end-to-end tests");
     expect(content).toContain("The developer launches those suites manually.");

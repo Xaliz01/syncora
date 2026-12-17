@@ -524,17 +524,86 @@ describe("MCP report dedupe and attribution", () => {
         filePath,
       },
     ];
-    expect(editPairedReads(records).size).toBe(1);
+    expect(editPairedReads(records).size).toBe(2);
     const summary = summarize(records);
     const conv = summary.byConversation.get("c1")!;
-    expect(conv.toolBreakdown["Read"]).toBe(2);
+    expect(conv.toolBreakdown["Read"]).toBe(1);
     expect(conv.toolBreakdown["Write"]).toBe(3);
-    expect(conv.fileReadCounts[filePath]).toBe(1);
-    expect(conv.readsInBundle).toBe(1);
+    expect(conv.fileReadCounts[filePath]).toBeUndefined();
+    expect(conv.readsInBundle).toBe(0);
     expect(conv.readsOutBundle).toBe(1);
     expect(conv.maxUnchangedReads[filePath] || 0).toBeLessThan(3);
     expect(summary.warnings.some((warning) => warning.includes("re-read unchanged"))).toBe(false);
     const detail = formatConversationDetail(conv);
-    expect(detail).toContain("Reads: 1in/1out");
+    expect(detail).toContain("Reads: 0in/1out");
+  });
+
+  it("pairs a Read and Write up to 3s unless another tool touches that file", () => {
+    const filePath = "src/item.ts";
+    const slow = editPairedReads([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath,
+      },
+      {
+        timestamp: "2026-12-16T10:00:01.600Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Grep",
+        filePath: "src/other.ts",
+      },
+      {
+        timestamp: "2026-12-16T10:00:01.700Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Write",
+        filePath,
+      },
+    ]);
+    expect(slow.size).toBe(1);
+    const blocked = editPairedReads([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath,
+      },
+      {
+        timestamp: "2026-12-16T10:00:00.400Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Grep",
+        filePath,
+      },
+      {
+        timestamp: "2026-12-16T10:00:00.800Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Write",
+        filePath,
+      },
+    ]);
+    expect(blocked.size).toBe(0);
+    const late = editPairedReads([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath,
+      },
+      {
+        timestamp: "2026-12-16T10:00:03.100Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Write",
+        filePath,
+      },
+    ]);
+    expect(late.size).toBe(0);
   });
 });

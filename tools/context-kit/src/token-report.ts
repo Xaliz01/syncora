@@ -393,8 +393,16 @@ function isReadTool(name: string | null | undefined): boolean {
   return tool === "read" || tool === "read_file";
 }
 
-/** Cursor's edit tool emits a Read, then a Write on the same file a moment later. */
-export const EDIT_PAIR_WINDOW_MS = 500;
+/**
+ * Cursor's edit tool emits a Read, then a Write on the same file.
+ * Hooks launched with npx can take about 800ms each, so the gap is often 1.5–2s.
+ */
+export const EDIT_PAIR_WINDOW_MS = 3000;
+
+function isEditTool(name: string | null | undefined): boolean {
+  const tool = (name || "").toLowerCase();
+  return tool === "read" || tool === "read_file" || tool === "write";
+}
 
 function conversationKey(record: AnyRecord): string {
   return record.conversationId || record.conversation_id || "unknown";
@@ -402,25 +410,25 @@ function conversationKey(record: AnyRecord): string {
 
 export function editPairedReads(records: AnyRecord[]): Set<AnyRecord> {
   const paired = new Set<AnyRecord>();
-  for (let i = 0; i < records.length; i++) {
-    const read = records[i];
+  const ordered = records
+    .map((record, index) => ({ record, index, at: Date.parse(record.timestamp || "") }))
+    .filter((item) => !Number.isNaN(item.at))
+    .sort((a, b) => a.at - b.at || a.index - b.index);
+
+  for (let i = 0; i < ordered.length; i++) {
+    const read = ordered[i].record;
     if (!isReadTool(read.toolName) || !read.filePath) continue;
-    const readAt = Date.parse(read.timestamp || "");
-    if (Number.isNaN(readAt)) continue;
     const conv = conversationKey(read);
-    for (let j = 0; j < records.length; j++) {
-      if (i === j) continue;
-      const next = records[j];
-      if ((next.toolName || "").toLowerCase() !== "write" || next.filePath !== read.filePath)
-        continue;
-      if (conversationKey(next) !== conv) continue;
-      const nextAt = Date.parse(next.timestamp || "");
-      if (Number.isNaN(nextAt)) continue;
-      const delta = nextAt - readAt;
-      if (delta >= 0 && delta <= EDIT_PAIR_WINDOW_MS) {
+    for (let j = i + 1; j < ordered.length; j++) {
+      const delta = ordered[j].at - ordered[i].at;
+      if (delta > EDIT_PAIR_WINDOW_MS) break;
+      const next = ordered[j].record;
+      if (next.filePath !== read.filePath || conversationKey(next) !== conv) continue;
+      if ((next.toolName || "").toLowerCase() === "write") {
         paired.add(read);
         break;
       }
+      if (!isEditTool(next.toolName)) break;
     }
   }
   return paired;

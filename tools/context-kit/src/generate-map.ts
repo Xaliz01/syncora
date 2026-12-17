@@ -33,6 +33,8 @@ export interface ProviderInfo {
   name: string;
   file: string;
   kind: "service" | "port" | "mapper" | "guard" | "interceptor" | "scheduler" | "other";
+  /** Method names declared on this class. */
+  methods?: string[];
 }
 
 export interface FieldInfo {
@@ -272,8 +274,18 @@ function scanProviders(project: Project, root: string): ProviderInfo[] {
         cls.isAbstract() ||
         kind === "port" ||
         kind === "mapper"
-      )
-        providers.push({ name, file: rel(fp, root), kind });
+      ) {
+        const methods = [
+          ...new Set(
+            cls
+              .getMethods()
+              .filter((method) => method.getParent() === cls)
+              .map((method) => method.getName())
+              .filter((methodName) => methodName && methodName !== "constructor"),
+          ),
+        ];
+        providers.push({ name, file: rel(fp, root), kind, methods });
+      }
     }
     for (const fn of file.getFunctions()) {
       const name = fn.getName();

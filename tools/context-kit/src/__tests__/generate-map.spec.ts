@@ -29,7 +29,11 @@ describe("generateMap bindings", () => {
         "export abstract class AbstractGateway {}",
         "",
         "@Injectable()",
-        "export class SqlStore extends AbstractGateway {}",
+        "export class SqlStore extends AbstractGateway {",
+        "  list(): string {",
+        "    return 'ok';",
+        "  }",
+        "}",
         "",
         "@Module({",
         "  providers: [{ provide: AbstractGateway, useClass: SqlStore }],",
@@ -60,6 +64,8 @@ describe("generateMap bindings", () => {
     );
     const port = map.providers.find((provider) => provider.name === "AbstractGateway");
     expect(port?.kind).toBe("port");
+    const store = map.providers.find((provider) => provider.name === "SqlStore");
+    expect(store?.methods).toContain("list");
     fs.rmSync(root, { recursive: true, force: true });
   });
 });

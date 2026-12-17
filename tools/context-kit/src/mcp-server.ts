@@ -207,7 +207,7 @@ const TOOL_DEFS = [
   {
     name: "search_symbols",
     description:
-      "Search the repo map for modules, controllers, routes, providers, schemas, and shared types. Returns compact matches (name, kind, file, and route or member info). Prefer this over Grep. Pass projectRoot.",
+      "Search the repo map for modules, routes, providers, methods, schemas, fields, and shared types. If the map has no hit, scans workspace .ts files. Prefer this over Grep. Pass projectRoot.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1287,6 +1287,8 @@ export function lookupRoutes(map: any, root: string, args: any): any {
 }
 
 const MAX_NAME_BATCH = 20;
+export const NAME_ARGS_ERROR =
+  "Pass name or names. Use name for one symbol, or names for up to 20.";
 
 function collectNames(args: any): string[] | null {
   if (!Array.isArray(args?.names)) return null;
@@ -1325,7 +1327,7 @@ function lookupOneDto(map: any, root: string, name: string): any {
 export function lookupDtos(map: any, root: string, args: any): any {
   const batch = collectNames(args);
   if (batch) return { types: batch.map((name) => lookupOneDto(map, root, name)) };
-  if (typeof args?.name !== "string" || !args.name.trim()) return { error: "Pass name or names." };
+  if (typeof args?.name !== "string" || !args.name.trim()) return { error: NAME_ARGS_ERROR };
   const one = lookupOneDto(map, root, args.name.trim());
   if (one.error) return { error: one.error };
   return one;
@@ -1376,7 +1378,7 @@ export function lookupProviders(map: any, root: string, args: any): any {
       ),
     };
   }
-  if (typeof args?.name !== "string" || !args.name.trim()) return { error: "Pass name or names." };
+  if (typeof args?.name !== "string" || !args.name.trim()) return { error: NAME_ARGS_ERROR };
   const one = lookupOneProvider(
     map,
     root,
@@ -1722,6 +1724,7 @@ function scoreTextMatch(text: string, keywords: string[], weights?: Map<string, 
 export function searchSymbols(
   map: any,
   args: { query?: string; kind?: string; limit?: number },
+  root?: string,
 ): { matches?: any[]; error?: string } {
   const query = (args.query || "").trim().toLowerCase();
   if (!query) return { error: "query is required" };
@@ -1746,7 +1749,7 @@ export function searchSymbols(
       push({ name: ctrl.name, kind: "controller", file: ctrl.file, basePath: ctrl.basePath });
     }
   }
-  if (want("route")) {
+  if (want("route") || want("method") || want("handler")) {
     for (const ctrl of map.controllers || []) {
       for (const route of ctrl.routes || []) {
         const fullPath = ctrl.basePath + (route.path ? "/" + route.path : "");
@@ -1778,33 +1781,158 @@ export function searchSymbols(
       push({ name: provider.name, kind: provider.kind, file: provider.file });
     }
   }
-  if (want("schema")) {
-    for (const schema of map.schemas || []) {
-      if (!hit(schema.name || "", schema.collection || "", schema.file || "")) continue;
-      push({
-        name: schema.name,
-        kind: "schema",
-        file: schema.file,
-        collection: schema.collection,
-        fields: (schema.fields || []).slice(0, 8).map((field: { name?: string }) => field.name),
-      });
+  if (want("method") || want("provider") || providerKinds.has(kind)) {
+    for (const provider of map.providers || []) {
+      if (kind && providerKinds.has(kind) && kind !== "provider" && provider.kind !== kind)
+        continue;
+      for (const method of provider.methods || []) {
+        if (!hit(method)) continue;
+        push({ name: method, kind: "method", file: provider.file, provider: provider.name });
+      }
     }
   }
-  if (want("type") || want("dto") || want("shared")) {
+  if (want("schema") || want("field")) {
+    for (const schema of map.schemas || []) {
+      const schemaHit = hit(schema.name || "", schema.collection || "", schema.file || "");
+      if (schemaHit && want("schema")) {
+        push({
+          name: schema.name,
+          kind: "schema",
+          file: schema.file,
+          collection: schema.collection,
+          fields: (schema.fields || []).slice(0, 8).map((field: { name?: string }) => field.name),
+        });
+      }
+      for (const field of schema.fields || []) {
+        if (!hit(field.name || "")) continue;
+        push({ name: field.name, kind: "field", file: schema.file, schema: schema.name });
+      }
+    }
+  }
+  if (want("type") || want("dto") || want("shared") || want("member")) {
     for (const shared of map.sharedTypes || []) {
-      if (!hit(shared.name || "", shared.file || "")) continue;
-      push({
-        name: shared.name,
-        kind: shared.kind || "type",
-        file: shared.file,
-        members: (shared.members || []).slice(0, 8),
-      });
+      if (
+        (want("type") || want("dto") || want("shared")) &&
+        hit(shared.name || "", shared.file || "")
+      ) {
+        push({
+          name: shared.name,
+          kind: shared.kind || "type",
+          file: shared.file,
+          members: (shared.members || []).slice(0, 8),
+        });
+      }
+      for (const member of shared.members || []) {
+        if (!hit(String(member))) continue;
+        push({ name: member, kind: "member", file: shared.file, parent: shared.name });
+      }
+    }
+  }
+  if (matches.length === 0 && root) {
+    for (const fallback of scanWorkspaceSymbols(root, args.query || "", limit)) {
+      push(fallback);
     }
   }
   return { matches };
 }
 
 const REFERENCE_SKIP = new Set(["node_modules", "dist", ".next", "coverage", ".context-kit"]);
+
+function symbolPattern(query: string): RegExp {
+  const trimmed = query.trim();
+  if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) return new RegExp(`\\b${escapeRegExp(trimmed)}\\b`);
+  return new RegExp(escapeRegExp(trimmed));
+}
+
+function isDeclaredSymbol(line: string, query: string): boolean {
+  const name = query.trim();
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
+    return (
+      line.includes(`"${name}"`) || line.includes(`'${name}'`) || line.includes("`" + name + "`")
+    );
+  }
+  const q = escapeRegExp(name);
+  return (
+    new RegExp(
+      `\\b(?:export\\s+)?(?:async\\s+)?(?:function|const|let|class|type|interface|enum)\\s+${q}\\b`,
+    ).test(line) ||
+    new RegExp(
+      `^\\s*(?:(?:public|private|protected|async|static|readonly|override|get|set|abstract)\\s+)*${q}\\s*\\(`,
+    ).test(line)
+  );
+}
+
+/** Capped .ts scan used when the repo map has no hit for the query. */
+export function scanWorkspaceSymbols(
+  root: string,
+  query: string,
+  limit: number,
+): { name: string; kind: "workspace_match"; file: string; line: number; snippet: string }[] {
+  const needle = query.trim();
+  if (!needle || limit <= 0) return [];
+  const pattern = symbolPattern(needle);
+  const rootAbs = path.resolve(root);
+  const declared: {
+    name: string;
+    kind: "workspace_match";
+    file: string;
+    line: number;
+    snippet: string;
+  }[] = [];
+  const literals: {
+    name: string;
+    kind: "workspace_match";
+    file: string;
+    line: number;
+    snippet: string;
+  }[] = [];
+  const record = (file: string, line: number, text: string, declaredHit: boolean) => {
+    const item = {
+      name: needle,
+      kind: "workspace_match" as const,
+      file,
+      line,
+      snippet: text.trim().slice(0, 200),
+    };
+    if (declaredHit) declared.push(item);
+    else if (literals.length < limit) literals.push(item);
+  };
+  const walk = (dir: string) => {
+    if (declared.length >= limit) return;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (declared.length >= limit) return;
+      if (REFERENCE_SKIP.has(entry.name)) continue;
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".d.ts")) continue;
+      let text = "";
+      try {
+        if (fs.statSync(abs).size > 512 * 1024) continue;
+        text = fs.readFileSync(abs, "utf-8");
+      } catch {
+        continue;
+      }
+      const lines = text.split("\n");
+      const relFile = path.relative(rootAbs, abs).split(path.sep).join("/");
+      for (let i = 0; i < lines.length; i++) {
+        if (!pattern.test(lines[i])) continue;
+        record(relFile, i + 1, lines[i], isDeclaredSymbol(lines[i], needle));
+        if (declared.length >= limit) return;
+      }
+    }
+  };
+  walk(rootAbs);
+  return [...declared, ...literals].slice(0, limit);
+}
 
 export function findReferences(
   root: string,
@@ -1925,7 +2053,7 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       return lookupProviders(map, root, args);
 
     case "search_symbols":
-      return searchSymbols(map, args);
+      return searchSymbols(map, args, root);
 
     case "find_references":
       return findReferences(root, args);

@@ -1,6 +1,12 @@
 import * as fs from "fs";
 import * as path from "path";
-import { findReferences, searchSymbols } from "../mcp-server";
+import {
+  findReferences,
+  lookupDtos,
+  lookupProviders,
+  NAME_ARGS_ERROR,
+  searchSymbols,
+} from "../mcp-server";
 import { makeTestDir } from "./tmp-dir";
 
 const MAP = {
@@ -66,6 +72,93 @@ describe("search_symbols", () => {
     ]);
     expect(searchSymbols(MAP, { query: "" }).error).toBe("query is required");
     expect(searchSymbols(MAP, { query: "widget", limit: 2 }).matches).toHaveLength(2);
+  });
+
+  it("matches provider methods, route handlers, and schema or type members", () => {
+    const map = {
+      ...MAP,
+      providers: [
+        {
+          name: "WidgetsService",
+          file: "domain/widgets/widgets.service.ts",
+          kind: "service",
+          methods: ["renameWidget", "archive"],
+        },
+      ],
+    };
+    const method = searchSymbols(map, { query: "renameWidget" });
+    expect(method.matches).toEqual([
+      {
+        name: "renameWidget",
+        kind: "method",
+        file: "domain/widgets/widgets.service.ts",
+        provider: "WidgetsService",
+      },
+    ]);
+    const handler = searchSymbols(MAP, { query: "listWidgets", kind: "handler" });
+    expect(handler.matches?.[0]).toEqual(
+      expect.objectContaining({ name: "listWidgets", kind: "route", method: "GET" }),
+    );
+    const field = searchSymbols(MAP, { query: "owner", kind: "field" });
+    expect(field.matches).toEqual([
+      {
+        name: "owner",
+        kind: "field",
+        file: "persistence/widgets/widget.schema.ts",
+        schema: "WidgetDocument",
+      },
+    ]);
+    const member = searchSymbols(MAP, { query: "title" });
+    expect(member.matches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "title", kind: "field", schema: "WidgetDocument" }),
+        expect.objectContaining({ name: "title", kind: "member", parent: "WidgetView" }),
+      ]),
+    );
+  });
+
+  it("falls back to a workspace scan when the map has no match", () => {
+    const root = makeTestDir("ck-symbol-scan-");
+    const rel = "src/keys.ts";
+    fs.mkdirSync(path.join(root, "src"), { recursive: true });
+    fs.mkdirSync(path.join(root, "node_modules/pkg"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, rel),
+      "export const WIDGET_READ = 'widgets.read';\nexport function formatWidget() { return WIDGET_READ; }\n",
+    );
+    fs.writeFileSync(
+      path.join(root, "node_modules/pkg/hidden.ts"),
+      "export function formatWidget() {}\n",
+    );
+    const empty = { modules: [], controllers: [], providers: [], schemas: [], sharedTypes: [] };
+    const found = searchSymbols(empty, { query: "formatWidget" }, root);
+    expect(found.matches).toEqual([
+      expect.objectContaining({
+        kind: "workspace_match",
+        file: rel,
+        line: 2,
+        snippet: "export function formatWidget() { return WIDGET_READ; }",
+      }),
+    ]);
+    const key = searchSymbols(empty, { query: "widgets.read" }, root);
+    expect(key.matches?.[0]).toEqual(
+      expect.objectContaining({
+        kind: "workspace_match",
+        file: rel,
+        line: 1,
+        snippet: "export const WIDGET_READ = 'widgets.read';",
+      }),
+    );
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("name arguments", () => {
+  it("tells the caller to pass name or names", () => {
+    for (const args of [{}, { name: "  " }, { names: [] }, { names: ["  "] }]) {
+      expect(lookupDtos({}, "/missing", args).error).toBe(NAME_ARGS_ERROR);
+      expect(lookupProviders({}, "/missing", args).error).toBe(NAME_ARGS_ERROR);
+    }
   });
 });
 
