@@ -3,8 +3,10 @@
  * context-kit CLI.
  *
  * Usage:
- *   context-kit init [--root <path>] [--global]
+ *   context-kit init [--root <path>] [--global] [--git-hooks]
+ *   context-kit install-git-hooks [--root <path>]
  *   context-kit generate-map [--root <path>]
+ *   context-kit refresh-map [--root <path>]
  *   context-kit token-report [--root <path>] [--sample] [--csv <file>]
  *   context-kit mcp          (starts MCP server on stdio)
  *   context-kit guard        (hook entry point, reads stdin)
@@ -13,6 +15,8 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { installGitHooks } from "./git-hooks";
+import { runRefreshMap } from "./map-refresh";
 import { resolveProjectRoot, ensureDataDir, guardConfigPath } from "./project";
 
 const PACKAGE_NAME = "@planwise/context-kit";
@@ -132,6 +136,7 @@ const DEFAULT_GUARD_CONFIG = {
   terminalPolling: { warnAfter: 10, blockAfter: 15 },
   bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
   bundle: { maxFiles: 12, tokenBudget: 7000 },
+  autoRefreshMapOnStop: true,
 };
 
 function mcpJsonPatch(): Record<string, unknown> {
@@ -195,9 +200,10 @@ function appendToGitignore(projectRoot: string, lines: string[]): void {
   fs.appendFileSync(gitignorePath, section);
 }
 
-export function runInit(opts?: { root?: string; global?: boolean }): void {
+export function runInit(opts?: { root?: string; global?: boolean; gitHooks?: boolean }): void {
   const rootArg = opts?.root ?? getArg("--root");
   const isGlobal = opts?.global ?? hasFlag("--global");
+  const gitHooks = opts?.gitHooks ?? hasFlag("--git-hooks");
   const projectRoot = resolveProjectRoot({ explicit: rootArg }) || process.cwd();
 
   console.log(`Initializing context-kit in ${projectRoot}`);
@@ -271,6 +277,7 @@ export function runInit(opts?: { root?: string; global?: boolean }): void {
         ".context-kit/token-usage.jsonl",
         ".context-kit/guard-state/",
         ".context-kit/debug.log",
+        ".context-kit/.map-refresh.lock",
       ]),
     )
   ) {
@@ -301,6 +308,17 @@ export function runInit(opts?: { root?: string; global?: boolean }): void {
     }
   }
 
+  if (gitHooks) {
+    try {
+      const installed = installGitHooks(projectRoot);
+      console.log(`  Installed git hooks in ${installed.dir}`);
+    } catch (err) {
+      console.log(`  Git hooks not installed: ${(err as Error).message}`);
+    }
+  } else {
+    console.log("  Tip: context-kit init --git-hooks  or  context-kit install-git-hooks");
+  }
+
   console.log("\nDone. Restart Cursor to load the MCP server and hooks.");
 }
 
@@ -310,12 +328,25 @@ export function main(): void {
     case "init":
       runInit();
       break;
+    case "install-git-hooks": {
+      const rootArg = getArg("--root");
+      const root = resolveProjectRoot({ explicit: rootArg }) || process.cwd();
+      const installed = installGitHooks(root);
+      console.log(`Installed context-kit git hooks in ${installed.dir}`);
+      break;
+    }
     case "generate-map": {
       const rootArg = getArg("--root");
       const root = resolveProjectRoot({ explicit: rootArg }) || process.cwd();
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { runGenerateMap } = require("./generate-map");
       runGenerateMap(root);
+      break;
+    }
+    case "refresh-map": {
+      const rootArg = getArg("--root");
+      const root = resolveProjectRoot({ explicit: rootArg }) || process.cwd();
+      runRefreshMap(root);
       break;
     }
     case "token-report": {
@@ -347,8 +378,10 @@ export function main(): void {
       console.log(`context-kit — Cursor context builder & session guard
 
 Usage:
-  context-kit init [--root <path>] [--global]    Set up a project
+  context-kit init [--root <path>] [--global] [--git-hooks]   Set up a project
+  context-kit install-git-hooks [--root <path>]  Refresh the map after checkout or merge
   context-kit generate-map [--root <path>]       Generate/update repo map
+  context-kit refresh-map [--root <path>]        Generate the map unless one is already running
   context-kit token-report [--root <path>]       Print token usage report
   context-kit mcp                                Start MCP server (stdio)
   context-kit guard                              Guard hook entry (stdin)

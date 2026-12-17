@@ -99,6 +99,7 @@ function freshState(overrides?: Partial<SessionState>): SessionState {
     shellFailureCount: 0,
     consecutiveShellFailures: 0,
     compactionCount: 0,
+    structuralEdits: false,
     maxContextPercent: 0,
     maxContextTokens: 0,
     warnings: [],

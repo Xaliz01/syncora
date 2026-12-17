@@ -76,13 +76,17 @@ export CONTEXT_KIT_GUARD_DEBUG=1
 ## CLI reference
 
 ```bash
-context-kit init [--root <path>] [--global]    # Set up a project
-context-kit generate-map [--root <path>]       # Generate/update repo map
+context-kit init [--root <path>] [--global] [--git-hooks]  # Set up a project
+context-kit install-git-hooks [--root <path>]              # Map refresh on checkout and merge
+context-kit generate-map [--root <path>]                   # Generate/update repo map
+context-kit refresh-map [--root <path>]                    # Generate the map unless one is running
 context-kit token-report [--root <path>]       # Print token usage report
 context-kit mcp                                # Start MCP server (stdio)
 context-kit guard                              # Guard hook entry (stdin)
 context-kit token-hook                         # Token hook entry (stdin)
 ```
+
+`context-kit init` turns on `autoRefreshMapOnStop`. After a session edits a structural TypeScript file, the stop hook refreshes the map in the background. A config that omits the flag stays off. `context-kit init --git-hooks` (or `context-kit install-git-hooks`) appends that same refresh to `post-merge` and `post-checkout` and leaves any existing hook commands in place.
 
 ## Data layout
 
@@ -94,6 +98,7 @@ context-kit token-hook                         # Token hook entry (stdin)
 │   ├── guard-config.json     # Guard thresholds (committed)
 │   ├── token-usage.jsonl     # Telemetry (gitignored)
 │   ├── guard-state/          # Per-session state (gitignored)
+│   ├── .map-refresh.lock     # In-progress map refresh (gitignored)
 │   └── debug.log             # Debug output (gitignored)
 ├── .cursor/
 │   ├── mcp.json              # MCP server: npx @planwise/context-kit mcp

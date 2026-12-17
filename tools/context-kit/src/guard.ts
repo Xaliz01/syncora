@@ -29,6 +29,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
+import { isStructuralSource, requestMapRefresh, type MapRefreshSpawn } from "./map-refresh";
 import {
   resolveProjectRoot,
   extractPathsFromPayload,
@@ -93,6 +94,8 @@ export interface GuardConfig {
     enabled: boolean;
     markerMaxAgeMs: number;
   };
+  /** When true, the stop hook refreshes the map if this session edited a structural file. */
+  autoRefreshMapOnStop?: boolean;
 }
 
 export interface RecentCall {
@@ -119,6 +122,8 @@ export interface SessionState {
   shellFailureCount: number;
   consecutiveShellFailures: number;
   compactionCount: number;
+  /** True after this conversation wrote, edited, or deleted a structural source file. */
+  structuralEdits: boolean;
   maxContextPercent: number;
   maxContextTokens: number;
   warnings: string[];
@@ -205,6 +210,7 @@ export function loadConfig(configPath?: string | null): GuardConfig {
     },
     terminalPolling: { warnAfter: 10, blockAfter: 15 },
     bundleFirst: { enabled: true, markerMaxAgeMs: 7200000 },
+    autoRefreshMapOnStop: false,
   };
   if (!configPath || !fs.existsSync(configPath)) return defaults;
 
@@ -248,6 +254,7 @@ export function loadState(conversationId: string, projectRoot?: string): Session
         shellFailureCount: loaded.shellFailureCount || 0,
         consecutiveShellFailures: loaded.consecutiveShellFailures || 0,
         compactionCount: loaded.compactionCount || 0,
+        structuralEdits: loaded.structuralEdits || false,
         maxContextPercent: loaded.maxContextPercent || 0,
         maxContextTokens: loaded.maxContextTokens || 0,
         warnings: loaded.warnings || [],
@@ -280,6 +287,7 @@ function freshState(conversationId: string): SessionState {
     shellFailureCount: 0,
     consecutiveShellFailures: 0,
     compactionCount: 0,
+    structuralEdits: false,
     maxContextPercent: 0,
     maxContextTokens: 0,
     warnings: [],
@@ -854,6 +862,7 @@ function clearFileReads(state: SessionState, filePath: string): void {
 export function noteFileModified(state: SessionState, filePath: string): void {
   if (!filePath || filePath.endsWith("/")) return;
   clearFileReads(state, filePath);
+  if (isStructuralSource(filePath)) state.structuralEdits = true;
 }
 
 function asLineNumber(value: unknown): number | null {
@@ -1255,6 +1264,11 @@ export function handlePostToolUse(
   input: Record<string, unknown>,
   projectRoot?: string,
 ): Record<string, unknown> {
+  const toolName = ((input.tool_name as string) || "").toLowerCase();
+  if (WRITE_TOOLS.has(toolName)) {
+    const edited = toolFilePath(input.tool_input as Record<string, unknown> | undefined);
+    if (edited) noteFileModified(state, edited);
+  }
   if ((input.tool_name as string) === "Shell") state.consecutiveShellFailures = 0;
   const postMcp = extractMcpToolIdentity(input);
   if (postMcp.isBundleCall) state.bundleServed = true;
@@ -1306,10 +1320,11 @@ export function handlePreCompact(
 }
 
 export function handleStop(
-  _config: GuardConfig,
+  config: GuardConfig,
   state: SessionState,
   input: Record<string, unknown>,
   projectRoot?: string,
+  spawnImpl?: MapRefreshSpawn,
 ): Record<string, unknown> {
   const status = (input.status as string) || "unknown";
   logGuardEvent(
@@ -1322,6 +1337,13 @@ export function handleStop(
     },
     projectRoot,
   );
+  if (projectRoot && config.autoRefreshMapOnStop === true && state.structuralEdits) {
+    try {
+      requestMapRefresh(projectRoot, spawnImpl);
+    } catch {
+      /* The stop hook returns immediately. A failed spawn is not a session error. */
+    }
+  }
   return {};
 }
 
