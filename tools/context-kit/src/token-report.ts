@@ -227,38 +227,32 @@ export function normalizeToolName(name: string | null | undefined): string {
 }
 
 const MCP_SERVER_HOOK_WINDOW_MS = 10_000;
-const MCP_PREFIX_WINDOW_MS = 3_000;
 const MCP_SPAN_SLACK_MS = 180_000;
 
 type PreparedRecord = AnyRecord & { mcpPrefixed?: boolean };
+type McpChannel = "server" | "after" | "prefixed" | "before" | "plain";
 
-function pairTwin(
-  copy: PreparedRecord[],
-  suppressed: Set<number>,
-  index: number,
-  windowMs: number,
-  accept: (otherIndex: number) => boolean,
-): void {
-  const record = copy[index];
-  const at = Date.parse(record.timestamp);
-  if (!record.toolName || Number.isNaN(at)) return;
-  let best = -1;
-  let bestDt = Infinity;
-  for (let other = 0; other < copy.length; other++) {
-    if (other === index || suppressed.has(other) || !accept(other)) continue;
-    const candidate = copy[other];
-    if (normalizeToolName(candidate.toolName) !== record.toolName) continue;
-    const dt = Math.abs(Date.parse(candidate.timestamp) - at);
-    if (Number.isNaN(dt) || dt > windowMs || dt >= bestDt) continue;
-    bestDt = dt;
-    best = other;
-  }
-  if (best < 0) return;
-  const serverConv = conversationIdOf(record);
-  const hookConv = conversationIdOf(copy[best]);
-  if (serverConv === "unknown" && hookConv !== "unknown") record.conversationId = hookConv;
-  if (hookConv === "unknown" && serverConv !== "unknown") copy[best].conversationId = serverConv;
-  suppressed.add(best);
+function mcpChannel(record: PreparedRecord): McpChannel | null {
+  if (record.event === "mcp") return "server";
+  if (record.event === "afterMCPExecution") return "after";
+  if (record.event === "beforeMCPExecution") return "before";
+  if (record.mcpPrefixed) return "prefixed";
+  if (record.event === "postToolUse" && record.toolName) return "plain";
+  return null;
+}
+
+function channelRank(channel: McpChannel): number {
+  if (channel === "server") return 4;
+  if (channel === "after") return 3;
+  if (channel === "prefixed") return 2;
+  if (channel === "before") return 1;
+  return 0;
+}
+
+function sameConversation(left: PreparedRecord, right: PreparedRecord): boolean {
+  const a = conversationIdOf(left);
+  const b = conversationIdOf(right);
+  return a === b || a === "unknown" || b === "unknown";
 }
 
 /**
@@ -275,25 +269,29 @@ export function prepareUsageRecords(records: AnyRecord[]): AnyRecord[] {
   const suppressed = new Set<number>();
 
   for (let i = 0; i < copy.length; i++) {
-    if (copy[i].event !== "mcp") continue;
-    pairTwin(
-      copy,
-      suppressed,
-      i,
-      MCP_SERVER_HOOK_WINDOW_MS,
-      (other) => copy[other].event !== "mcp",
-    );
-  }
-
-  for (let i = 0; i < copy.length; i++) {
-    if (suppressed.has(i) || !copy[i].mcpPrefixed) continue;
-    pairTwin(
-      copy,
-      suppressed,
-      i,
-      MCP_PREFIX_WINDOW_MS,
-      (other) => !copy[other].mcpPrefixed && copy[other].event !== "mcp",
-    );
+    const left = mcpChannel(copy[i]);
+    if (!left || suppressed.has(i) || !copy[i].toolName) continue;
+    const at = Date.parse(copy[i].timestamp || "");
+    if (Number.isNaN(at)) continue;
+    for (let j = i + 1; j < copy.length; j++) {
+      if (suppressed.has(j)) continue;
+      const right = mcpChannel(copy[j]);
+      if (!right || right === left) continue;
+      if (normalizeToolName(copy[j].toolName) !== normalizeToolName(copy[i].toolName)) continue;
+      if (!sameConversation(copy[i], copy[j])) continue;
+      const dt = Math.abs(Date.parse(copy[j].timestamp || "") - at);
+      if (Number.isNaN(dt) || dt > MCP_SERVER_HOOK_WINDOW_MS) continue;
+      const drop = channelRank(left) >= channelRank(right) ? j : i;
+      const keep = drop === i ? j : i;
+      if (
+        conversationIdOf(copy[keep]) === "unknown" &&
+        conversationIdOf(copy[drop]) !== "unknown"
+      ) {
+        copy[keep].conversationId = conversationIdOf(copy[drop]);
+      }
+      suppressed.add(drop);
+      if (drop === i) break;
+    }
   }
 
   const spans = new Map<string, { min: number; max: number }>();
@@ -591,6 +589,25 @@ function formatReasons(counts: Record<string, number>): string {
     .join("  ");
 }
 
+export function formatConversationDetail(ce: ConvSummary): string {
+  const inTok = ce.inputTokens > 0 ? fmt(ce.inputTokens) : "-";
+  const outTok = ce.outputTokens > 0 ? fmt(ce.outputTokens) : "-";
+  const cacheTok = ce.cacheReadTokens > 0 ? fmt(ce.cacheReadTokens) : "-";
+  const termPoll = ce.terminalPollReads > 0 ? `TermPoll: ${ce.terminalPollReads}  ` : "";
+  const guards = ce.guardWarns + ce.guardBlocks > 0 ? `${ce.guardWarns}w/${ce.guardBlocks}b` : "-";
+  const bundle =
+    ce.bundleUsed && ce.bundleFileCount > 0
+      ? `YES (${ce.bundleFileCount} files, ~${ce.bundleTokenEstimate}tok)`
+      : ce.bundleUsed
+        ? "YES"
+        : "NO";
+  const readShare =
+    ce.readsInBundle + ce.readsOutBundle > 0
+      ? `  Reads: ${ce.readsInBundle}in/${ce.readsOutBundle}out`
+      : "";
+  return `Tools: ${ce.toolCalls}  In: ${inTok}  Out: ${outTok}  Cache: ${cacheTok}  ${termPoll}Guards: ${guards}  Bundle: ${bundle}${readShare}  Status: ${ce.status || "-"}`;
+}
+
 function printReport(s: Summary) {
   console.log("\n═══════════════════════════════════════");
   console.log("  Token Usage Report");
@@ -624,25 +641,8 @@ function printReport(s: Summary) {
   console.log("\n── Per Conversation ──\n");
   for (const [convId, ce] of s.byConversation) {
     const id = convId.length > 30 ? convId.slice(0, 27) + "…" : convId;
-    const guards =
-      ce.guardWarns + ce.guardBlocks > 0 ? `${ce.guardWarns}w/${ce.guardBlocks}b` : "-";
-    const bundle = ce.bundleUsed ? "YES" : "NO";
     console.log(`  ${id}`);
-    const inTok = ce.inputTokens > 0 ? fmt(ce.inputTokens) : "-";
-    const outTok = ce.outputTokens > 0 ? fmt(ce.outputTokens) : "-";
-    const cacheTok = ce.cacheReadTokens > 0 ? fmt(ce.cacheReadTokens) : "-";
-    const termPoll = ce.terminalPollReads > 0 ? `TermPoll: ${ce.terminalPollReads}  ` : "";
-    const bundleDetail =
-      ce.bundleUsed && ce.bundleFileCount > 0
-        ? `YES (${ce.bundleFileCount} files, ~${ce.bundleTokenEstimate}tok)`
-        : bundle;
-    const readShare =
-      ce.readsInBundle + ce.readsOutBundle > 0
-        ? `  Reads: ${ce.readsInBundle}in/${ce.readsOutBundle}out`
-        : "";
-    console.log(
-      `    Tools: ${ce.toolCalls}  In: ${inTok}  Out: ${outTok}  Cache: ${cacheTok}  ${termPoll}Guards: ${guards}  Bundle: ${bundleDetail}${readShare}  Status: ${ce.status || "-"}`,
-    );
+    console.log(`    ${formatConversationDetail(ce)}`);
     if (Object.keys(ce.toolBreakdown).length > 0) {
       const tb = Object.entries(ce.toolBreakdown)
         .sort((a, b) => b[1] - a[1])

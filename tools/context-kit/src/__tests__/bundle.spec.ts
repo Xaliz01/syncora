@@ -29,6 +29,19 @@ describe("extractKeywords", () => {
     expect(kw).not.toContain("frontend");
   });
 
+  it("drops generic persistence words in English and French", () => {
+    const kw = extractKeywords(
+      "ajouter une chaîne optionnelle sur le document, creation et mise à jour, file partagé",
+    );
+    expect(kw).not.toContain("document");
+    expect(kw).not.toContain("chaine");
+    expect(kw).not.toContain("optionnelle");
+    expect(kw).not.toContain("creation");
+    expect(kw).not.toContain("mise");
+    expect(kw).not.toContain("file");
+    expect(kw).not.toContain("partage");
+  });
+
   it("filters English stopwords and task verbs", () => {
     const kw = extractKeywords("add a new field to the customer entity");
     expect(kw).not.toContain("add");
@@ -741,5 +754,135 @@ describe("bundle limits and tool exclusion", () => {
     });
     expect(named.files).toContain(inside);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("generic terms and anchor imports", () => {
+  it("keeps a specific module ahead of a directory that only matches a generic word", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const { buildContextBundle } = require("../mcp-server");
+    const root = makeTestDir("ck-generic-");
+    const files: Record<string, string> = {
+      "domain/widgets/widgets.service.ts": [
+        'import { toWidgetRow } from "./mappers/row.mapper";',
+        'import { WidgetGateway } from "./ports/gateway.port";',
+        "export class WidgetsService {}",
+        "",
+      ].join("\n"),
+      "domain/widgets/mappers/row.mapper.ts": "export function toWidgetRow() { return {}; }\n",
+      "domain/widgets/ports/gateway.port.ts": "export class WidgetGateway {}\n",
+      "domain/widgets/widget.note.ts": "export const note = true;\n",
+      "domain/documents/documents.service.ts": "export class DocumentsService {}\n",
+      "domain/documents/documents.schema.ts": "export class DocumentsSchema {}\n",
+      "domain/documents/document.mapper.ts": "export function toDocument() { return {}; }\n",
+    };
+    for (const [rel, body] of Object.entries(files)) {
+      const abs = path.join(root, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, body);
+    }
+    const map = {
+      modules: [],
+      controllers: [],
+      providers: [
+        { name: "WidgetsService", file: "domain/widgets/widgets.service.ts", kind: "service" },
+        { name: "toWidgetRow", file: "domain/widgets/mappers/row.mapper.ts", kind: "mapper" },
+        { name: "WidgetGateway", file: "domain/widgets/ports/gateway.port.ts", kind: "port" },
+        {
+          name: "DocumentsService",
+          file: "domain/documents/documents.service.ts",
+          kind: "service",
+        },
+        { name: "toDocument", file: "domain/documents/document.mapper.ts", kind: "mapper" },
+      ],
+      schemas: [
+        {
+          name: "DocumentsSchema",
+          collection: "documents",
+          file: "domain/documents/documents.schema.ts",
+          fields: [],
+        },
+      ],
+      sharedTypes: [
+        { name: "WidgetNote", kind: "type", file: "domain/widgets/widget.note.ts", members: [] },
+      ],
+    };
+    const result = buildContextBundle(map, root, {
+      task: "add an optional document field to widgets",
+      maxFiles: 12,
+      tokenBudget: 7000,
+    });
+    expect(result.files).toContain("domain/widgets/widgets.service.ts");
+    expect(result.files).toContain("domain/widgets/mappers/row.mapper.ts");
+    expect(result.files).toContain("domain/widgets/ports/gateway.port.ts");
+    expect(result.files.some((file: string) => file.includes("/documents/"))).toBe(false);
+    expect(result.matchedKeywords).not.toContain("document");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("lists matching migration paths outside the file budget", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const { buildContextBundle } = require("../mcp-server");
+    const root = makeTestDir("ck-migrate-");
+    const source = "domain/widgets/widgets.service.ts";
+    const migration = "db/migrations/20200101-widget.js";
+    const other = "db/migrations/20200102-other.js";
+    fs.mkdirSync(path.dirname(path.join(root, source)), { recursive: true });
+    fs.mkdirSync(path.dirname(path.join(root, migration)), { recursive: true });
+    fs.writeFileSync(path.join(root, source), "export class WidgetsService {}\n");
+    fs.writeFileSync(path.join(root, migration), "module.exports = {};\n");
+    fs.writeFileSync(path.join(root, other), "module.exports = {};\n");
+    const map = {
+      modules: [],
+      controllers: [],
+      providers: [{ name: "WidgetsService", file: source, kind: "service" }],
+      schemas: [],
+      sharedTypes: [],
+    };
+    const result = buildContextBundle(map, root, {
+      task: "add a migration for widgets",
+      maxFiles: 12,
+      tokenBudget: 7000,
+    });
+    expect(result.files).not.toContain(migration);
+    expect(result.relatedMigrations).toContain(migration);
+    expect(result.relatedMigrations.length).toBeLessThanOrEqual(3);
+    expect(result.relatedMigrations[0]).toBe(migration);
+    const plain = buildContextBundle(map, root, { task: "add a field to widgets", maxFiles: 12 });
+    expect(plain.relatedMigrations).toBeUndefined();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("batched type and provider lookup", () => {
+  it("returns one type for name and several for names", () => {
+    const { lookupDtos, lookupProviders } = require("../mcp-server");
+    const map = {
+      sharedTypes: [
+        { name: "Widget", kind: "interface", file: "shared/widget.ts", members: [] },
+        { name: "Other", kind: "interface", file: "shared/other.ts", members: [] },
+      ],
+      providers: [
+        { name: "WidgetsService", file: "domain/widgets.service.ts", kind: "service" },
+        { name: "OtherService", file: "domain/other.service.ts", kind: "service" },
+      ],
+    };
+    const one = lookupDtos(map, "/missing", { name: "Widget" });
+    expect(one.name).toBe("Widget");
+    expect(one.types).toBeUndefined();
+    const batch = lookupDtos(map, "/missing", { names: ["Widget", "Missing"] });
+    expect(batch.types).toHaveLength(2);
+    expect(batch.types[0].name).toBe("Widget");
+    expect(batch.types[1].error).toContain("not found");
+    const providers = lookupProviders(map, { names: ["WidgetsService", "OtherService"] });
+    expect(providers.providers.map((item: { name: string }) => item.name)).toEqual([
+      "WidgetsService",
+      "OtherService",
+    ]);
+    const single = lookupProviders(map, { name: "WidgetsService" });
+    expect(single.name).toBe("WidgetsService");
+    expect(single.providers).toBeUndefined();
   });
 });

@@ -29,6 +29,8 @@ import {
   isTerminalPollPath,
   noteFileModified,
   terminalOutputFinished,
+  readRangeKey,
+  toolFingerprint,
 } from "../guard";
 import * as fs from "fs";
 import * as path from "path";
@@ -367,6 +369,30 @@ describe("checkRepeatedToolCalls", () => {
     for (let i = 0; i < 6; i++) {
       expect(checkRepeatedToolCalls(cfg, state, input).level).not.toBe("block");
     }
+  });
+
+  it("does not warn when sequential edits to one file differ", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    const filePath = "/repo/domain/widgets/widgets.service.ts";
+    for (let i = 0; i < 5; i++) {
+      const result = checkRepeatedToolCalls(cfg, state, {
+        tool_name: "StrReplace",
+        tool_input: { path: filePath, old_string: `before-${i}`, new_string: `after-${i}` },
+      });
+      expect(result.level).toBe("ok");
+    }
+    const same = {
+      tool_name: "StrReplace",
+      tool_input: { path: filePath, old_string: "same", new_string: "same" },
+    };
+    expect(toolFingerprint(same)).toBe(toolFingerprint(same));
+    expect(
+      toolFingerprint({
+        tool_name: "StrReplace",
+        tool_input: { path: filePath, old_string: "same", new_string: "other" },
+      }),
+    ).not.toBe(toolFingerprint(same));
   });
 
   it("distinguishes different tool calls", () => {
@@ -1128,6 +1154,27 @@ describe("checkExplorationBudget", () => {
     expect(warned.level).toBe("warn");
     expect(warned.message).toContain("symbol index");
     expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
+  });
+
+  it("does not treat a different line range as the same read", () => {
+    const cfg = freshConfig();
+    const state = freshState();
+    const filePath = "/repo/domain/widgets/widgets.service.ts";
+    const read = (offset: number) =>
+      checkExplorationBudget(cfg, state, {
+        tool_name: "Read",
+        tool_input: { path: filePath, offset, limit: 40 },
+      });
+    expect(read(1).level).toBe("ok");
+    expect(read(41).level).toBe("ok");
+    expect(read(81).level).toBe("ok");
+    expect(read(121).level).toBe("ok");
+    expect(read(161).level).toBe("ok");
+    expect(readRangeKey(filePath, { offset: 1, limit: 40 })).toBe(`${filePath}#1-40`);
+    expect(readRangeKey(filePath, { start_line: 1, end_line: 40 })).toBe(`${filePath}#1-40`);
+    expect(read(1).level).toBe("ok");
+    expect(read(1).level).toBe("block");
+    expect(read(41).level).toBe("ok");
   });
 
   it("allows a re-read after the file is written", () => {

@@ -1,4 +1,4 @@
-import { prepareUsageRecords, summarize } from "../token-report";
+import { formatConversationDetail, prepareUsageRecords, summarize } from "../token-report";
 
 describe("MCP report dedupe and attribution", () => {
   it("merges a server event with the hook event and keeps the conversation", () => {
@@ -228,5 +228,69 @@ describe("MCP report dedupe and attribution", () => {
     expect(conv?.guardBlockReasons["terminal_polling"]).toBe(1);
     expect(summary.guardWarnReasons["grep-budget"]).toBe(1);
     expect(summary.guardBlockReasons["session_end"]).toBeUndefined();
+  });
+
+  it("counts an MCP hook pair once and spaces the read summary", () => {
+    const records = [
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "afterMCPExecution",
+        conversationId: "c1",
+        toolName: "get_dto",
+      },
+      {
+        timestamp: "2026-12-16T10:00:00.400Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "MCP:get_dto",
+      },
+      {
+        timestamp: "2026-12-16T10:00:01.000Z",
+        event: "mcp",
+        conversationId: "c1",
+        toolName: "get_dto",
+      },
+      {
+        timestamp: "2026-12-16T10:00:20.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath: "domain/widgets/widgets.service.ts",
+      },
+      {
+        timestamp: "2026-12-16T10:00:21.000Z",
+        event: "mcp",
+        conversationId: "c1",
+        toolName: "build_context_bundle",
+        fileCount: 12,
+        tokenEstimate: 6829,
+        files: ["domain/widgets/widgets.service.ts"],
+      },
+    ];
+    const summary = summarize(records);
+    const conv = summary.byConversation.get("c1");
+    expect(conv?.toolBreakdown["get_dto"]).toBe(1);
+    expect(conv?.toolBreakdown["MCP:get_dto"]).toBeUndefined();
+    expect(summary.totalToolCalls).toBe(3);
+    expect(formatConversationDetail(conv!)).toContain("tok)  Reads:");
+    expect(formatConversationDetail(conv!)).not.toContain("tok)Reads:");
+  });
+
+  it("keeps two plain calls of the same tool a few seconds apart", () => {
+    const summary = summarize([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "get_dto",
+      },
+      {
+        timestamp: "2026-12-16T10:00:04.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "get_dto",
+      },
+    ]);
+    expect(summary.byConversation.get("c1")?.toolBreakdown["get_dto"]).toBe(2);
   });
 });

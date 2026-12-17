@@ -252,7 +252,7 @@ export function runInit(opts?: { root?: string; global?: boolean }): void {
             "",
             "1. **Call `build_context_bundle`** (MCP tool, server `context-kit`) with your task description and `projectRoot` = the workspace absolute path.",
             "2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.",
-            "3. If a specific symbol is missing from the bundle, use `get_schema`, `get_module`, `get_dto`, or `get_provider`. For a controller method, call `get_route` once: it returns the method body, file, and line range, and accepts several routes in one call (`routes` or `paths`). Use Grep only after that.",
+            "3. If a specific symbol is missing from the bundle, use `get_schema` or `get_module`. For types or providers, call `get_dto` or `get_provider` once with `names` (up to 20). For a controller method, call `get_route` once: it returns the method body, file, and line range, and accepts several routes in one call (`routes` or `paths`). Use Grep only after that.",
             "",
             "Run long commands (tests, build) with a blocking wait or the await tool, and read the result once. Never poll terminal output files while a command is still running. When it has finished, read the output once.",
             "Trust the bundle snippets and its symbol index. Do not re-read a file already included unless it was modified. Use the symbol index instead of Grep.",

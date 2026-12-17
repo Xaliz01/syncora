@@ -161,26 +161,38 @@ const TOOL_DEFS = [
   },
   {
     name: "get_dto",
-    description: "Get a shared DTO/type/interface definition. Pass projectRoot.",
+    description:
+      "Get a shared DTO, type, or interface, including a source snippet. Pass name for one type, or names (up to 20) to fetch several in one call. Pass projectRoot.",
     inputSchema: {
       type: "object" as const,
       properties: {
-        name: { type: "string", description: "Type/interface/enum name" },
+        name: { type: "string", description: "Type/interface/enum name (single lookup)" },
+        names: {
+          type: "array",
+          description: "Batch lookup. Up to 20 type names in one call.",
+          items: { type: "string" },
+        },
         ...PROJECT_ROOT_PROP,
       },
-      required: ["name"],
+      required: [] as string[],
     },
   },
   {
     name: "get_provider",
-    description: "Get info about a service, port, mapper, or other provider. Pass projectRoot.",
+    description:
+      "Get a service, port, mapper, or other provider. Pass name for one provider, or names (up to 20) to fetch several in one call. Pass projectRoot.",
     inputSchema: {
       type: "object" as const,
       properties: {
-        name: { type: "string", description: "Provider class or function name" },
+        name: { type: "string", description: "Provider class or function name (single lookup)" },
+        names: {
+          type: "array",
+          description: "Batch lookup. Up to 20 provider names in one call.",
+          items: { type: "string" },
+        },
         ...PROJECT_ROOT_PROP,
       },
-      required: ["name"],
+      required: [] as string[],
     },
   },
   {
@@ -274,6 +286,21 @@ const STOP_WORDS = new Set([
   "also",
   "need",
   "want",
+  "document",
+  "model",
+  "test",
+  "file",
+  "chaine",
+  "chaîne",
+  "optionnel",
+  "optionnelle",
+  "optional",
+  "creation",
+  "création",
+  "mise",
+  "partage",
+  "partagee",
+  "partagée",
   "ajouter",
   "modifier",
   "supprimer",
@@ -316,6 +343,10 @@ const STOP_WORDS = new Set([
 
 const FRENCH_ELISION = /^[lLdDnNjJsSmMcCqQ]'|^qu'/;
 
+function foldAccents(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
 export function extractKeywords(task: string): string[] {
   return task
     .toLowerCase()
@@ -323,7 +354,11 @@ export function extractKeywords(task: string): string[] {
     .split(/[\s,;:.!?()«»"'`/\\]+/)
     .map((w) => w.replace(/^[ldjnsmcq]'/, ""))
     .map((w) => w.replace(/s$/, ""))
-    .filter((w) => w.length > 2 && !STOP_WORDS.has(w));
+    .filter((w) => {
+      if (w.length <= 2) return false;
+      const folded = foldAccents(w);
+      return !STOP_WORDS.has(w) && !STOP_WORDS.has(folded);
+    });
 }
 
 export const ROLE_DIRS = new Set([
@@ -583,6 +618,82 @@ export function expandVerticalSlice(
 
   const spec = closestSpec(root, [...new Set(anchors.map((entry) => entry.file))].slice(0, 12));
   if (spec) boost(spec, 8, `spec:${spec}`);
+
+  const ranked = new Map<string, number>();
+  for (const entry of scored) {
+    if (entry.score < 5) continue;
+    ranked.set(entry.file, Math.max(ranked.get(entry.file) || 0, entry.score));
+  }
+  const topAnchors = [...ranked.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([file]) => file);
+  const bestScore = new Map<string, number>();
+  for (const entry of scored) {
+    bestScore.set(entry.file, Math.max(bestScore.get(entry.file) || 0, entry.score));
+  }
+  let boostedImports = 0;
+  for (const file of topAnchors) {
+    if (boostedImports >= 3) break;
+    const abs = path.join(root, file);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+    let source = "";
+    try {
+      source = fs.readFileSync(abs, "utf-8");
+    } catch {
+      continue;
+    }
+    const anchorStem = fileStem(file);
+    for (const clause of parseImportClauses(source)) {
+      if (boostedImports >= 3) break;
+      const resolved = resolveRelativeImport(file, clause.spec, known);
+      if (!resolved || !isLocalCollaborator(resolved, anchorStem)) continue;
+      if ((bestScore.get(resolved) || 0) >= 5) continue;
+      boost(resolved, 9, `import:${resolved}`);
+      bestScore.set(resolved, 9);
+      boostedImports++;
+    }
+  }
+
+  const modules = new Set<string>();
+  for (const file of topAnchors) {
+    const mod = primaryModule(file);
+    if (mod) modules.add(mod);
+  }
+  if (modules.size > 0) {
+    for (const file of [...known]) {
+      if ([...modules].some((mod) => file === mod || file.startsWith(`${mod}/`))) {
+        boost(file, 6, `colocated:${file}`);
+      }
+    }
+  }
+}
+
+function primaryModule(filePath: string): string | null {
+  const dirs = filePath.split(/[/\\]/).slice(0, -1);
+  for (let i = dirs.length - 1; i >= 0; i--) {
+    const raw = dirs[i].toLowerCase();
+    const stem = fileStem(dirs[i]);
+    if (stem.length < 3 || ROLE_DIRS.has(raw) || ROLE_DIRS.has(stem)) continue;
+    return dirs.slice(0, i + 1).join("/");
+  }
+  return null;
+}
+
+/** Mapper, port, schema, or another file whose name belongs to the anchor. */
+function isLocalCollaborator(file: string, anchorStem: string): boolean {
+  const base = path.posix.basename(file).toLowerCase();
+  const stem = fileStem(file);
+  const related =
+    stem.length >= 3 &&
+    anchorStem.length >= 3 &&
+    (stem.includes(anchorStem) || anchorStem.includes(stem));
+  const role =
+    /\.(mapper|port|gateway|interface|dto)\./.test(base) ||
+    /\.(mapper|port|gateway)\.tsx?$/.test(base);
+  if (role) return true;
+  if (/\.schema\./.test(base) || /\.schema\.tsx?$/.test(base)) return related;
+  return related;
 }
 
 export const DEFAULT_BUNDLE_TOKEN_BUDGET = 7000;
@@ -855,6 +966,56 @@ export function lookupRoutes(map: any, root: string, args: any): any {
   return enrichRoute(hit, root, includeBody);
 }
 
+const MAX_NAME_BATCH = 20;
+
+function collectNames(args: any): string[] | null {
+  if (!Array.isArray(args?.names)) return null;
+  const names: string[] = [];
+  if (typeof args?.name === "string" && args.name.trim()) names.push(args.name.trim());
+  for (const entry of args.names) {
+    if (typeof entry === "string" && entry.trim()) names.push(entry.trim());
+  }
+  const unique = [...new Set(names)];
+  return unique.length > 0 ? unique.slice(0, MAX_NAME_BATCH) : null;
+}
+
+function lookupOneDto(map: any, root: string, name: string): any {
+  const key = name.toLowerCase();
+  const found = (map.sharedTypes || []).find(
+    (item: any) => String(item.name).toLowerCase() === key,
+  );
+  if (!found) return { name, error: `Type "${name}" not found.` };
+  return { ...found, snippet: readFileSnippet(found.file, root) };
+}
+
+export function lookupDtos(map: any, root: string, args: any): any {
+  const batch = collectNames(args);
+  if (batch) return { types: batch.map((name) => lookupOneDto(map, root, name)) };
+  if (typeof args?.name !== "string" || !args.name.trim()) return { error: "Pass name or names." };
+  const one = lookupOneDto(map, root, args.name.trim());
+  if (one.error) return { error: one.error };
+  return one;
+}
+
+function lookupOneProvider(map: any, name: string): any {
+  const key = name.toLowerCase();
+  return (
+    (map.providers || []).find((item: any) => String(item.name).toLowerCase() === key) || {
+      name,
+      error: `Provider "${name}" not found.`,
+    }
+  );
+}
+
+export function lookupProviders(map: any, args: any): any {
+  const batch = collectNames(args);
+  if (batch) return { providers: batch.map((name) => lookupOneProvider(map, name)) };
+  if (typeof args?.name !== "string" || !args.name.trim()) return { error: "Pass name or names." };
+  const one = lookupOneProvider(map, args.name.trim());
+  if (one.error && !one.file) return { error: one.error };
+  return one;
+}
+
 const SPEC_KINDS = ["spec", "test"];
 const SPEC_EXTS = ["ts", "tsx", "js", "jsx"];
 
@@ -884,6 +1045,71 @@ export function findRelatedTests(root: string, sourceFile: string): string[] {
   return found;
 }
 
+const MIGRATION_TASK = /\b(migrations?|migrate)\b/i;
+const MIGRATION_SKIP_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "coverage",
+  ".git",
+  ".context-kit",
+  "tmp",
+  ".next",
+  "build",
+]);
+
+function isMigrationPath(relPath: string): boolean {
+  return (
+    /(^|\/)(migrations|migrate)(\/|$)/i.test(relPath) ||
+    /migration/i.test(path.posix.basename(relPath))
+  );
+}
+
+/** Up to three migration files when the task mentions migrations. Paths only. */
+export function findRelatedMigrations(root: string, task: string, keywords: string[]): string[] {
+  if (!MIGRATION_TASK.test(task || "")) return [];
+  const found: { file: string; rank: number }[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 6 || found.length >= 40) return;
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (MIGRATION_SKIP_DIRS.has(name)) continue;
+      const abs = path.join(dir, name);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(abs);
+      } catch {
+        continue;
+      }
+      if (stat.isDirectory()) {
+        walk(abs, depth + 1);
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      const relPath = path.relative(root, abs).split(path.sep).join("/");
+      if (!isMigrationPath(relPath)) continue;
+      const hay = relPath.toLowerCase();
+      const focus = keywords.filter((keyword) => keyword !== "migration" && keyword !== "migrate");
+      const matched = focus.some((keyword) => keyword.length >= 3 && hay.includes(keyword));
+      found.push({ file: relPath, rank: matched ? 0 : 1 });
+    }
+  };
+  walk(root, 0);
+  found.sort(
+    (a, b) => a.rank - b.rank || a.file.length - b.file.length || a.file.localeCompare(b.file),
+  );
+  const picked: string[] = [];
+  for (const hit of found) {
+    if (picked.length >= 3) break;
+    if (!picked.includes(hit.file)) picked.push(hit.file);
+  }
+  return picked;
+}
+
 function bundleInstruction(
   task: string,
   files: string[],
@@ -891,6 +1117,7 @@ function bundleInstruction(
   pathOnly: string[],
   symbolCount = 0,
   relatedTestCount = 0,
+  relatedMigrationCount = 0,
 ): string {
   const lines = [
     `CONTEXT BUNDLE for task: "${task}"`,
@@ -910,6 +1137,11 @@ function bundleInstruction(
   if (relatedTestCount > 0) {
     lines.push(
       "relatedTests lists matching spec files by path only. They are outside the file budget; open one when you need it.",
+    );
+  }
+  if (relatedMigrationCount > 0) {
+    lines.push(
+      "relatedMigrations lists up to three migration files by path only. They are outside the file budget.",
     );
   }
   lines.push(
@@ -1059,23 +1291,58 @@ interface ScoredFile {
   source: string;
 }
 
-function scoreEntityMatch(name: string, keywords: string[]): number {
+/**
+ * Rare keywords keep their full weight. A term that appears in most indexed
+ * files is scaled down so it cannot outrank a specific name.
+ */
+export function keywordWeights(map: any, keywords: string[]): Map<string, number> {
+  const docs: string[] = [];
+  const push = (file: string, extra: string) => {
+    if (!file && !extra) return;
+    docs.push(`${file} ${extra}`.toLowerCase());
+  };
+  for (const item of map.schemas || [])
+    push(item.file, `${item.name || ""} ${item.collection || ""}`);
+  for (const item of map.providers || []) push(item.file, item.name || "");
+  for (const item of map.controllers || []) push(item.file, item.name || "");
+  for (const item of map.sharedTypes || []) push(item.file, item.name || "");
+  for (const item of map.modules || []) push(item.file, item.name || "");
+  const total = Math.max(docs.length, 1);
+  const weights = new Map<string, number>();
+  let max = 0;
+  for (const keyword of keywords) {
+    let df = 0;
+    for (const doc of docs) if (doc.includes(keyword)) df++;
+    const idf = Math.log((total + 1) / (df + 1)) + 1;
+    weights.set(keyword, idf);
+    if (idf > max) max = idf;
+  }
+  if (max > 0) {
+    for (const [keyword, weight] of weights) weights.set(keyword, weight / max);
+  }
+  return weights;
+}
+
+function scoreEntityMatch(name: string, keywords: string[], weights?: Map<string, number>): number {
   const lower = name.toLowerCase();
   const baseName = lower.replace(/(document|controller|service|module|mapper|schema)$/i, "");
   let score = 0;
   for (const kw of keywords) {
-    if (lower === kw || baseName === kw) score += 10;
-    else if (lower.startsWith(kw) || baseName.startsWith(kw)) score += 5;
-    else if (lower.includes(kw) && kw.length >= 4) score += 1;
+    const weight = weights?.get(kw) ?? 1;
+    if (lower === kw || baseName === kw) score += 10 * weight;
+    else if (lower.startsWith(kw) || baseName.startsWith(kw)) score += 5 * weight;
+    else if (lower.includes(kw) && kw.length >= 4) score += 1 * weight;
   }
   return score;
 }
 
-function scoreTextMatch(text: string, keywords: string[]): number {
+function scoreTextMatch(text: string, keywords: string[], weights?: Map<string, number>): number {
   const lower = text.toLowerCase();
   let score = 0;
   for (const kw of keywords) {
-    if (lower.includes(kw)) score += kw.length >= 5 ? 2 : 1;
+    if (!lower.includes(kw)) continue;
+    const weight = weights?.get(kw) ?? 1;
+    score += (kw.length >= 5 ? 2 : 1) * weight;
   }
   return score;
 }
@@ -1132,24 +1399,15 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       );
     }
 
-    case "get_dto": {
-      const name = (args.name || "").toLowerCase();
-      const dt = map.sharedTypes.find((t: any) => t.name.toLowerCase() === name);
-      if (!dt) return { error: `Type "${args.name}" not found.` };
-      return { ...dt, snippet: readFileSnippet(dt.file, root) };
-    }
+    case "get_dto":
+      return lookupDtos(map, root, args);
 
-    case "get_provider": {
-      const name = (args.name || "").toLowerCase();
-      return (
-        map.providers.find((p: any) => p.name.toLowerCase() === name) || {
-          error: `Provider "${args.name}" not found.`,
-        }
-      );
-    }
+    case "get_provider":
+      return lookupProviders(map, args);
 
     case "build_context_bundle": {
       const keywords = extractKeywords((args.task || "").toLowerCase());
+      const weights = keywordWeights(map, keywords);
       if (keywords.length === 0)
         return {
           files: [],
@@ -1164,19 +1422,22 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       const scored: ScoredFile[] = [];
 
       for (const s of map.schemas) {
-        const sc = scoreEntityMatch(s.name, keywords) + scoreEntityMatch(s.collection, keywords);
+        const sc =
+          scoreEntityMatch(s.name, keywords, weights) +
+          scoreEntityMatch(s.collection, keywords, weights);
         if (sc > 0) scored.push({ file: s.file, score: sc, source: `schema:${s.name}` });
       }
       for (const p of map.providers) {
-        const sc = scoreEntityMatch(p.name, keywords);
+        const sc = scoreEntityMatch(p.name, keywords, weights);
         if (sc > 0) scored.push({ file: p.file, score: sc, source: `provider:${p.name}` });
       }
       for (const ctrl of map.controllers) {
-        const ctrlScore = scoreEntityMatch(ctrl.name, keywords);
+        const ctrlScore = scoreEntityMatch(ctrl.name, keywords, weights);
         for (const r of ctrl.routes) {
           const rScore = scoreTextMatch(
-            `${r.handler} ${r.path} ${r.permissions.join(" ")}`,
+            `${r.handler} ${r.path} ${(r.permissions || []).join(" ")}`,
             keywords,
+            weights,
           );
           if (ctrlScore + rScore > 0)
             scored.push({
@@ -1187,7 +1448,7 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
         }
       }
       for (const t of map.sharedTypes) {
-        const sc = scoreEntityMatch(t.name, keywords);
+        const sc = scoreEntityMatch(t.name, keywords, weights);
         if (sc > 0) scored.push({ file: t.file, score: sc, source: `type:${t.name}` });
       }
 
@@ -1266,6 +1527,7 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
           pathOnly,
           (bundle.symbols || []).length,
           (bundle.relatedTests || []).length,
+          (bundle.relatedMigrations || []).length,
         );
       };
       refreshInstruction();
@@ -1292,6 +1554,20 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       ) {
         bundle.relatedTests.pop();
         refreshInstruction();
+      }
+
+      const migrations = findRelatedMigrations(root, args.task || "", keywords);
+      if (migrations.length > 0) {
+        bundle.relatedMigrations = migrations;
+        refreshInstruction();
+        while (
+          bundle.relatedMigrations.length > 0 &&
+          estimateTokens(JSON.stringify(bundle)) > tokenBudget
+        ) {
+          bundle.relatedMigrations.pop();
+          refreshInstruction();
+        }
+        if (bundle.relatedMigrations.length === 0) delete bundle.relatedMigrations;
       }
 
       bundle.tokenEstimate = estimateTokens(JSON.stringify(bundle));

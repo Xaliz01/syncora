@@ -35,9 +35,9 @@ Every tool accepts an optional `projectRoot` param (the absolute workspace path)
 | `get_module`           | Module details: imports, controllers, providers |
 | `list_routes`          | HTTP routes, filterable by method/path          |
 | `get_route`            | Handler body and line range; one or many routes |
+| `get_dto`              | One type, or up to 20 via `names`               |
+| `get_provider`         | One provider, or up to 20 via `names`           |
 | `get_schema`           | Mongoose schema with fields                     |
-| `get_dto`              | Shared type/interface                           |
-| `get_provider`         | Service, port, mapper info                      |
 | `build_context_bundle` | Capped file list, full content for top files    |
 
 ## Multi-root workspaces

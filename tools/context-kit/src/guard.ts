@@ -299,13 +299,53 @@ function sanitizeId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100);
 }
 
+const EDIT_TOOLS = new Set([
+  "write",
+  "strreplace",
+  "edit",
+  "editnotebook",
+  "delete",
+  "search_replace",
+]);
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(",")}]`;
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .filter((key) => obj[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(obj[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
 export function toolFingerprint(input: Record<string, unknown>): string {
   const name = (input.tool_name as string) || "";
   const toolInput = input.tool_input;
   let sig = name;
   if (toolInput && typeof toolInput === "object") {
     const ti = toolInput as Record<string, unknown>;
-    if (ti.command) sig += `:${ti.command}`;
+    if (EDIT_TOOLS.has(name.toLowerCase())) {
+      const file =
+        (typeof ti.path === "string" && ti.path) ||
+        (typeof ti.file_path === "string" && ti.file_path) ||
+        (typeof ti.target_file === "string" && ti.target_file) ||
+        "";
+      const payload: Record<string, unknown> = {};
+      for (const key of Object.keys(ti)) {
+        if (key === "path" || key === "file_path" || key === "target_file") continue;
+        payload[key] = ti[key];
+      }
+      const contentHash = crypto
+        .createHash("sha256")
+        .update(stableJson(payload))
+        .digest("hex")
+        .slice(0, 12);
+      const stamp = file ? fileSignature(file) : "";
+      sig += `:${file}:${contentHash}:${stamp}`;
+    } else if (ti.command) sig += `:${ti.command}`;
     else if (ti.path) sig += `:${ti.path}`;
     else if (ti.pattern) sig += `:${ti.pattern}`;
     else sig += `:${JSON.stringify(ti).slice(0, 120)}`;
@@ -801,13 +841,70 @@ export function checkTerminalPolling(
   return { level: "ok", detector: "terminal_polling", message: "" };
 }
 
-export function noteFileModified(state: SessionState, filePath: string): void {
-  if (!filePath || filePath.endsWith("/")) return;
-  state.filesRead[filePath] = 0;
+function clearFileReads(state: SessionState, filePath: string): void {
   state.fileSignatures = state.fileSignatures || {};
   state.fileReadAt = state.fileReadAt || {};
+  for (const key of Object.keys(state.filesRead)) {
+    if (key === filePath || key.startsWith(`${filePath}#`)) {
+      delete state.filesRead[key];
+      delete state.fileReadAt[key];
+    }
+  }
   delete state.fileSignatures[filePath];
   delete state.fileReadAt[filePath];
+}
+
+export function noteFileModified(state: SessionState, filePath: string): void {
+  if (!filePath || filePath.endsWith("/")) return;
+  clearFileReads(state, filePath);
+}
+
+function asLineNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) return Number(value.trim());
+  return null;
+}
+
+function pickLine(input: Record<string, unknown>, keys: string[]): number | null {
+  for (const key of keys) {
+    const value = asLineNumber(input[key]);
+    if (value != null) return value;
+  }
+  return null;
+}
+
+/**
+ * Full-file reads keep the path as the key. A line range is part of the key,
+ * so two different chunks of the same file are not the same read.
+ */
+export function readRangeKey(filePath: string, toolInput?: Record<string, unknown>): string {
+  const ti = toolInput || {};
+  let start = pickLine(ti, ["offset", "start_line", "startLine", "line"]);
+  let end = pickLine(ti, ["end_line", "endLine"]);
+  const limit = pickLine(ti, ["limit"]);
+  if (end == null && start != null && limit != null) end = start + Math.max(limit, 1) - 1;
+  if (start == null && limit != null) {
+    start = 1;
+    end = limit;
+  }
+  if (start == null && end == null && ti.lines != null) {
+    if (typeof ti.lines === "string") {
+      const span = ti.lines.match(/(\d+)\s*[-:]\s*(\d+)/);
+      if (span) {
+        start = Number(span[1]);
+        end = Number(span[2]);
+      }
+    } else if (Array.isArray(ti.lines) && ti.lines.length >= 2) {
+      start = asLineNumber(ti.lines[0]);
+      end = asLineNumber(ti.lines[1]);
+    } else if (ti.lines && typeof ti.lines === "object") {
+      const range = ti.lines as Record<string, unknown>;
+      start = pickLine(range, ["start", "startLine", "offset"]);
+      end = pickLine(range, ["end", "endLine"]);
+    }
+  }
+  if (start == null && end == null) return filePath;
+  return `${filePath}#${start ?? ""}-${end ?? ""}`;
 }
 
 function fileSignature(filePath: string): string {
@@ -823,32 +920,33 @@ function noteUnchangedRead(
   config: GuardConfig,
   state: SessionState,
   filePath: string,
+  rangeKey: string,
 ): GuardResult {
   state.fileSignatures = state.fileSignatures || {};
   state.fileReadAt = state.fileReadAt || {};
   const signature = fileSignature(filePath);
   if (state.fileSignatures[filePath] && state.fileSignatures[filePath] !== signature) {
-    state.filesRead[filePath] = 0;
-    delete state.fileReadAt[filePath];
+    clearFileReads(state, filePath);
   }
   state.fileSignatures[filePath] = signature;
-  const seen = state.filesRead[filePath] || 0;
+  const seen = state.filesRead[rangeKey] || 0;
   const blockAt =
     config.explorationBudget.blockRepeatedFileReads ??
     config.explorationBudget.warnRepeatedFileReads ??
     3;
   if (seen + 1 >= blockAt) {
-    const when = state.fileReadAt[filePath] || "earlier in this conversation";
-    state.blocks.push(`unchanged-reread:${filePath}`);
+    const when = state.fileReadAt[rangeKey] || "earlier in this conversation";
+    state.blocks.push(`unchanged-reread:${rangeKey}`);
+    const label = rangeKey === filePath ? filePath : rangeKey.replace("#", " ");
     return {
       level: "block",
       detector: "exploration_budget",
       reason: "repeated-file-read",
-      message: `BLOCKED: ${filePath} was already read ${seen} times and has not changed since ${when}. Reuse the content you already have.`,
+      message: `BLOCKED: ${label} was already read ${seen} times and has not changed since ${when}. Reuse the content you already have.`,
     };
   }
-  state.filesRead[filePath] = seen + 1;
-  state.fileReadAt[filePath] = new Date().toISOString();
+  state.filesRead[rangeKey] = seen + 1;
+  state.fileReadAt[rangeKey] = new Date().toISOString();
   return { level: "ok", detector: "exploration_budget", message: "" };
 }
 
@@ -890,7 +988,7 @@ export function checkExplorationBudget(
     !filePath.endsWith("/") &&
     filePath.includes(".");
   if (isFileRead) {
-    const reread = noteUnchangedRead(config, state, filePath);
+    const reread = noteUnchangedRead(config, state, filePath, readRangeKey(filePath, ti));
     if (reread.level !== "ok") return reread;
   }
 

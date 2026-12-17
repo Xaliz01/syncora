@@ -236,6 +236,7 @@ describe("init", () => {
     expect(content).toContain("unless it was modified");
     expect(content).toContain("one complete edit");
     expect(content).toContain("several routes in one call");
+    expect(content).toContain("names");
     expect(content).toContain("final check");
     expect(content).toContain("own verification rules");
     expect(content).not.toContain("Do not run the whole repository suite");
