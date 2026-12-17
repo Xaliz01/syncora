@@ -235,7 +235,10 @@ describe("init", () => {
     expect(content).toContain("Never poll terminal output files");
     expect(content).toContain("unless it was modified");
     expect(content).toContain("one complete edit");
-    expect(content).toContain("workspaces or packages you changed");
+    expect(content).toContain("several routes in one call");
+    expect(content).toContain("final check");
+    expect(content).toContain("own verification rules");
+    expect(content).not.toContain("Do not run the whole repository suite");
   });
 
   it("includes beforeMCPExecution with guard in hooks.json", () => {

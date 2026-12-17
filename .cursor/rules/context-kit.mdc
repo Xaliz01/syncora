@@ -9,7 +9,7 @@ alwaysApply: true
 
 1. **Call `build_context_bundle`** (MCP tool, server `context-kit`) with your task description and `projectRoot` = the workspace absolute path. This returns the minimal set of files you need.
 2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.
-3. If a specific symbol is missing from the bundle, use `get_schema`, `get_module`, `get_route`, `get_dto`, or `get_provider` to find it. Only then use Grep for a targeted search.
+3. If a specific symbol is missing from the bundle, use `get_schema`, `get_module`, `get_dto`, or `get_provider`. For a controller method, call `get_route` once: it returns the method body, file, and line range, and accepts several routes in one call (`routes` or `paths`). Use Grep only after that.
 
 Run long commands (tests, build) with a blocking wait or the await tool, and read the result once. Never poll terminal output files while a command is still running. When it has finished, read the output once.
 
@@ -17,7 +17,7 @@ Trust the bundle snippets and its symbol index. Do not re-read a file already in
 
 Plan the change for each file, then apply it in one complete edit. Do not rewrite the same file in many small steps.
 
-Run only the tests of the workspaces or packages you changed. Do not run the whole repository suite.
+During intermediate iterations, run only the tests for the files or workspaces you changed. For the final check, follow this repository's own verification rules when it has them.
 
 Skipping the bundle wastes thousands of tokens reading irrelevant files. The guard will warn you.
 

@@ -34,7 +34,7 @@ Every tool accepts an optional `projectRoot` param (the absolute workspace path)
 | `list_modules`         | NestJS modules with counts                      |
 | `get_module`           | Module details: imports, controllers, providers |
 | `list_routes`          | HTTP routes, filterable by method/path          |
-| `get_route`            | Single route details                            |
+| `get_route`            | Handler body and line range; one or many routes |
 | `get_schema`           | Mongoose schema with fields                     |
 | `get_dto`              | Shared type/interface                           |
 | `get_provider`         | Service, port, mapper info                      |

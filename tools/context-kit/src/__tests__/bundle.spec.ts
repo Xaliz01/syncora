@@ -540,6 +540,104 @@ describe("vertical slice", () => {
   });
 });
 
+describe("get_route", () => {
+  it("returns the method body and resolves several routes in one call", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const { lookupRoutes } = require("../mcp-server");
+    const root = makeTestDir("ck-route-");
+    const rel = "http/widgets.controller.ts";
+    const source = [
+      "export class WidgetsController {",
+      "  @Get()",
+      "  list() {",
+      "    return [];",
+      "  }",
+      "",
+      "  @Get(':id')",
+      "  findOne(id: string) {",
+      "    return { id };",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), source);
+    const map = {
+      controllers: [
+        {
+          name: "WidgetsController",
+          basePath: "/widgets",
+          file: rel,
+          guards: [],
+          routes: [
+            { method: "GET", path: "", handler: "list", guards: [], permissions: [] },
+            { method: "GET", path: ":id", handler: "findOne", guards: [], permissions: [] },
+          ],
+        },
+      ],
+    };
+    const one = lookupRoutes(map, root, { path: "/widgets/:id" });
+    expect(one.file).toBe(rel);
+    expect(one.handler).toBe("findOne");
+    expect(one.startLine).toBe(7);
+    expect(one.endLine).toBe(10);
+    expect(one.body).toContain("return { id }");
+    const silent = lookupRoutes(map, root, { handler: "list", includeBody: false });
+    expect(silent.body).toBeUndefined();
+    expect(silent.startLine).toBe(2);
+    expect(silent.handler).toBe("list");
+    const batch = lookupRoutes(map, root, {
+      routes: [
+        { method: "GET", path: "/widgets" },
+        { method: "GET", path: "/missing" },
+      ],
+    });
+    expect(batch.routes).toHaveLength(2);
+    expect(batch.routes[0].handler).toBe("list");
+    expect(batch.routes[0].body).toContain("return []");
+    expect(batch.routes[1].error).toContain("not found");
+    const byPaths = lookupRoutes(map, root, { paths: ["/widgets/:id"] });
+    expect(byPaths.routes[0].handler).toBe("findOne");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("related tests", () => {
+  it("lists a sibling spec without adding it to the file budget", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const { buildContextBundle, findRelatedTests } = require("../mcp-server");
+    const root = makeTestDir("ck-specs-");
+    const source = "domain/widgets/widgets.service.ts";
+    const spec = "domain/widgets/widgets.service.spec.ts";
+    const nested = "domain/widgets/__tests__/widgets.service.test.ts";
+    fs.mkdirSync(path.join(root, "domain/widgets/__tests__"), { recursive: true });
+    fs.writeFileSync(path.join(root, source), "export class WidgetsService {}\n");
+    fs.writeFileSync(path.join(root, spec), "test('ok', () => undefined);\n");
+    fs.writeFileSync(path.join(root, nested), "test('ok', () => undefined);\n");
+    expect(findRelatedTests(root, source).sort()).toEqual([nested, spec].sort());
+    const map = {
+      modules: [],
+      controllers: [],
+      providers: [{ name: "WidgetsService", file: source, kind: "service" }],
+      schemas: [],
+      sharedTypes: [],
+    };
+    const bundle = buildContextBundle(map, root, {
+      task: "add a field to widgets",
+      maxFiles: 12,
+      tokenBudget: 7000,
+    });
+    expect(bundle.files).toContain(source);
+    expect(bundle.files).not.toContain(spec);
+    const entry = bundle.relatedTests.find((item: { source: string }) => item.source === source);
+    expect(entry.tests).toEqual(expect.arrayContaining([spec, nested]));
+    expect(bundle.tokenEstimate).toBeLessThanOrEqual(7000);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
 describe("symbol index", () => {
   it("lists exported functions, classes, methods, and types with file and line", () => {
     const fs = require("fs");

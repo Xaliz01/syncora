@@ -182,4 +182,51 @@ describe("MCP report dedupe and attribution", () => {
     const twice = summarize(writes.slice(0, 2));
     expect(twice.warnings.some((warning) => warning.includes("rewrote files"))).toBe(false);
   });
+
+  it("counts guard block and warning reasons", () => {
+    const summary = summarize([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "guard",
+        conversationId: "c1",
+        guardLevel: "block",
+        guardReason: "repeated-file-read",
+      },
+      {
+        timestamp: "2026-12-16T10:00:01.000Z",
+        event: "guard",
+        conversationId: "c1",
+        guardLevel: "block",
+        guardReason: "repeated-file-read",
+      },
+      {
+        timestamp: "2026-12-16T10:00:02.000Z",
+        event: "guard",
+        conversationId: "c1",
+        guardLevel: "block",
+        guardDetector: "terminal_polling",
+      },
+      {
+        timestamp: "2026-12-16T10:00:03.000Z",
+        event: "guard",
+        conversationId: "c1",
+        guardLevel: "warn",
+        guardReason: "grep-budget",
+      },
+      {
+        timestamp: "2026-12-16T10:00:04.000Z",
+        event: "guard",
+        conversationId: "c1",
+        guardLevel: "ok",
+        guardReason: "session_end",
+      },
+    ]);
+    const conv = summary.byConversation.get("c1");
+    expect(conv?.guardBlocks).toBe(3);
+    expect(conv?.guardWarns).toBe(1);
+    expect(conv?.guardBlockReasons["repeated-file-read"]).toBe(2);
+    expect(conv?.guardBlockReasons["terminal_polling"]).toBe(1);
+    expect(summary.guardWarnReasons["grep-budget"]).toBe(1);
+    expect(summary.guardBlockReasons["session_end"]).toBeUndefined();
+  });
 });

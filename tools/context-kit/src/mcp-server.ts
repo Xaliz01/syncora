@@ -120,12 +120,28 @@ const TOOL_DEFS = [
   {
     name: "get_route",
     description:
-      "Get details of a specific route by handler name or path pattern. Pass projectRoot.",
+      "Get a route handler, including its file, line range, and method body. Pass one handler or path, or several at once via routes or paths, so you do not Grep or Read the controller afterward. Pass projectRoot.",
     inputSchema: {
       type: "object" as const,
       properties: {
-        handler: { type: "string", description: "Handler method name" },
-        path: { type: "string", description: "Path pattern to match" },
+        handler: { type: "string", description: "Handler method name (single lookup)" },
+        path: { type: "string", description: "Path pattern to match (single lookup)" },
+        method: { type: "string", description: "HTTP method filter for a single lookup" },
+        routes: {
+          type: "array",
+          description:
+            "Batch lookup. Each item is { method?: string, path?: string, handler?: string }. Returns every match in one call.",
+          items: { type: "object" },
+        },
+        paths: {
+          type: "array",
+          description: "Batch lookup by path strings. Equivalent to routes with only a path.",
+          items: { type: "string" },
+        },
+        includeBody: {
+          type: "boolean",
+          description: "Include the handler source. Defaults to true. Large bodies are truncated.",
+        },
         ...PROJECT_ROOT_PROP,
       },
       required: [] as string[],
@@ -690,12 +706,191 @@ function fileSlice(map: any, file: string, score: number): FileSlice {
   return { file, score, schemas, routes, providers, sharedTypes };
 }
 
+const MAX_ROUTE_BODY_CHARS = 4000;
+const MAX_ROUTE_BATCH = 20;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Locate a method in source and return its decorator span plus body. */
+export function readMethodSpan(
+  source: string,
+  methodName: string,
+): { startLine: number; endLine: number; body: string } | null {
+  if (!methodName) return null;
+  const lines = source.split("\n");
+  const decl = new RegExp(
+    `^(?:\\s*)(?:(?:public|private|protected|async|static|override|readonly|abstract|get|set)\\s+)*${escapeRegExp(methodName)}\\s*(?:<[^>\\n]*>)?\\s*\\(`,
+  );
+  let declIndex = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (decl.test(lines[i])) {
+      declIndex = i;
+      break;
+    }
+  }
+  if (declIndex < 0) return null;
+  let start = declIndex;
+  while (start > 0 && /^\s*@/.test(lines[start - 1])) start--;
+  let depth = 0;
+  let started = false;
+  let end = declIndex;
+  for (let i = declIndex; i < lines.length; i++) {
+    const opens = (lines[i].match(/\{/g) || []).length;
+    const closes = (lines[i].match(/\}/g) || []).length;
+    if (opens > 0) started = true;
+    depth += opens - closes;
+    end = i;
+    if (started && depth <= 0) break;
+    if (!started && i - declIndex > 6) break;
+  }
+  if (!started) end = declIndex;
+  let body = lines.slice(start, end + 1).join("\n");
+  if (body.length > MAX_ROUTE_BODY_CHARS) {
+    body = body.slice(0, MAX_ROUTE_BODY_CHARS) + "\n… [truncated]";
+  }
+  return { startLine: start + 1, endLine: end + 1, body };
+}
+
+interface RouteQuery {
+  method?: string;
+  path?: string;
+  handler?: string;
+}
+
+function fullRoutePath(ctrl: { basePath?: string }, route: { path?: string }): string {
+  return (ctrl.basePath || "") + (route.path ? "/" + route.path : "");
+}
+
+function findFirstRoute(map: any, query: RouteQuery, mode: "or" | "and"): any | null {
+  for (const ctrl of map.controllers || []) {
+    for (const route of ctrl.routes || []) {
+      const fullPath = fullRoutePath(ctrl, route);
+      const methodOk =
+        !query.method || String(route.method).toUpperCase() === query.method.toUpperCase();
+      const pathHit = !!query.path && fullPath.includes(query.path);
+      const handlerHit =
+        !!query.handler &&
+        String(route.handler).toLowerCase().includes(query.handler.toLowerCase());
+      const matched =
+        mode === "or"
+          ? methodOk && (pathHit || handlerHit)
+          : methodOk &&
+            (!query.path || pathHit) &&
+            (!query.handler || handlerHit) &&
+            !!(query.method || query.path || query.handler);
+      if (!matched) continue;
+      return { ctrl, route, fullPath };
+    }
+  }
+  return null;
+}
+
+function enrichRoute(hit: any, root: string, includeBody: boolean): any {
+  const file = hit.ctrl.file;
+  const result: any = {
+    controller: hit.ctrl.name,
+    controllerFile: file,
+    file,
+    basePath: hit.ctrl.basePath,
+    guards: [...(hit.ctrl.guards || []), ...(hit.route.guards || [])],
+    ...hit.route,
+    fullPath: hit.fullPath,
+    startLine: null,
+    endLine: null,
+  };
+  try {
+    const source = fs.readFileSync(path.join(root, file), "utf-8");
+    const span = readMethodSpan(source, String(hit.route.handler || ""));
+    if (span) {
+      result.startLine = span.startLine;
+      result.endLine = span.endLine;
+      if (includeBody) result.body = span.body;
+    }
+  } catch {
+    if (includeBody) result.body = null;
+  }
+  return result;
+}
+
+function collectRouteQueries(args: any): RouteQuery[] | null {
+  const queries: RouteQuery[] = [];
+  if (Array.isArray(args?.routes)) {
+    for (const route of args.routes) {
+      if (!route || typeof route !== "object") continue;
+      queries.push({
+        method: typeof route.method === "string" ? route.method : undefined,
+        path: typeof route.path === "string" ? route.path : undefined,
+        handler: typeof route.handler === "string" ? route.handler : undefined,
+      });
+    }
+  }
+  if (Array.isArray(args?.paths)) {
+    for (const entry of args.paths) {
+      if (typeof entry === "string" && entry) queries.push({ path: entry });
+    }
+  }
+  return queries.length > 0 ? queries.slice(0, MAX_ROUTE_BATCH) : null;
+}
+
+export function lookupRoutes(map: any, root: string, args: any): any {
+  const includeBody = args?.includeBody !== false;
+  const batch = collectRouteQueries(args);
+  if (batch) {
+    return {
+      routes: batch.map((query) => {
+        const hit = findFirstRoute(map, query, "and");
+        if (!hit) return { ...query, error: "Route not found. Use list_routes." };
+        return enrichRoute(hit, root, includeBody);
+      }),
+    };
+  }
+  const hit = findFirstRoute(
+    map,
+    { handler: args?.handler, path: args?.path, method: args?.method },
+    "or",
+  );
+  if (!hit) return { error: "Route not found. Use list_routes." };
+  return enrichRoute(hit, root, includeBody);
+}
+
+const SPEC_KINDS = ["spec", "test"];
+const SPEC_EXTS = ["ts", "tsx", "js", "jsx"];
+
+/** Sibling and __tests__ specs whose base name matches the source file. Paths only. */
+export function findRelatedTests(root: string, sourceFile: string): string[] {
+  const match = sourceFile.match(/^(.*)\.(tsx|ts|jsx|js|mts|cts)$/);
+  if (!match) return [];
+  const stemPath = match[1];
+  if (/\.(spec|test)$/.test(stemPath)) return [];
+  const dir = path.posix.dirname(stemPath);
+  const base = path.posix.basename(stemPath);
+  const parent = path.posix.dirname(dir);
+  const candidates: string[] = [];
+  for (const kind of SPEC_KINDS) {
+    for (const ext of SPEC_EXTS) {
+      candidates.push(`${dir}/${base}.${kind}.${ext}`);
+      candidates.push(`${dir}/__tests__/${base}.${kind}.${ext}`);
+      if (parent && parent !== ".") candidates.push(`${parent}/__tests__/${base}.${kind}.${ext}`);
+    }
+  }
+  const found: string[] = [];
+  for (const relPath of candidates) {
+    const normalized = relPath.replace(/^\.\//, "");
+    if (found.includes(normalized)) continue;
+    if (fs.existsSync(path.join(root, normalized))) found.push(normalized);
+  }
+  return found;
+}
+
 function bundleInstruction(
   task: string,
   files: string[],
   withContent: string[],
   pathOnly: string[],
   symbolCount = 0,
+  relatedTestCount = 0,
 ): string {
   const lines = [
     `CONTEXT BUNDLE for task: "${task}"`,
@@ -710,6 +905,11 @@ function bundleInstruction(
   if (symbolCount > 0) {
     lines.push(
       "The symbol index lists exported functions, classes, methods, and types with file:line. Use it instead of Grep.",
+    );
+  }
+  if (relatedTestCount > 0) {
+    lines.push(
+      "relatedTests lists matching spec files by path only. They are outside the file budget; open one when you need it.",
     );
   }
   lines.push(
@@ -917,27 +1117,8 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       return routes;
     }
 
-    case "get_route": {
-      for (const ctrl of map.controllers) {
-        for (const r of ctrl.routes) {
-          const fullPath = ctrl.basePath + (r.path ? "/" + r.path : "");
-          if (
-            (args.handler && r.handler.toLowerCase().includes(args.handler.toLowerCase())) ||
-            (args.path && fullPath.includes(args.path))
-          ) {
-            return {
-              controller: ctrl.name,
-              controllerFile: ctrl.file,
-              basePath: ctrl.basePath,
-              guards: [...ctrl.guards, ...r.guards],
-              ...r,
-              fullPath,
-            };
-          }
-        }
-      }
-      return { error: "Route not found. Use list_routes." };
-    }
+    case "get_route":
+      return lookupRoutes(map, root, args);
 
     case "get_schema": {
       const name = (args.name || "").toLowerCase();
@@ -1084,6 +1265,7 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
           withContent,
           pathOnly,
           (bundle.symbols || []).length,
+          (bundle.relatedTests || []).length,
         );
       };
       refreshInstruction();
@@ -1097,6 +1279,18 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       ) {
         const keys = Object.keys(bundle.snippets);
         delete bundle.snippets[keys[keys.length - 1]];
+        refreshInstruction();
+      }
+
+      bundle.relatedTests = bundle.files
+        .map((file: string) => ({ source: file, tests: findRelatedTests(root, file) }))
+        .filter((entry: { tests: string[] }) => entry.tests.length > 0);
+      refreshInstruction();
+      while (
+        bundle.relatedTests.length > 0 &&
+        estimateTokens(JSON.stringify(bundle)) > tokenBudget
+      ) {
+        bundle.relatedTests.pop();
         refreshInstruction();
       }
 

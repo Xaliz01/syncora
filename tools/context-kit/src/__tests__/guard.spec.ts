@@ -33,6 +33,7 @@ import {
 import * as fs from "fs";
 import * as path from "path";
 import { makeTestDir } from "./tmp-dir";
+import { tokenUsagePath } from "../project";
 
 const DEFAULT_RTC: RepeatedToolCallsConfig = {
   enabled: true,
@@ -1034,6 +1035,27 @@ describe("checkExplorationBudget", () => {
       tool_input: { path: "/a.ts" },
     });
     expect(denied.permission).toBe("deny");
+  });
+
+  it("records the block reason in the token log", () => {
+    const cfg = freshConfig();
+    const state = freshState({
+      filesRead: { "/a.ts": 2 },
+      fileReadAt: { "/a.ts": "2026-12-16T12:00:00.000Z" },
+    });
+    const root = makeTestDir("ck-guard-log-");
+    handlePreToolUse(
+      cfg,
+      state,
+      { tool_name: "Read", tool_input: { path: "/a.ts" }, conversation_id: state.conversationId },
+      root,
+    );
+    const line = fs.readFileSync(tokenUsagePath(root), "utf-8").trim();
+    const record = JSON.parse(line);
+    expect(record.guardLevel).toBe("block");
+    expect(record.guardReason).toBe("repeated-file-read");
+    expect(record.guardMessage).toContain("has not changed");
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   it("warns after warnAtReads when bundle was served", () => {

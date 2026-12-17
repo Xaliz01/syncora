@@ -127,6 +127,8 @@ export interface SessionState {
 export interface GuardResult {
   level: "ok" | "warn" | "block";
   detector: string;
+  /** Stable slug for reports, such as repeated-file-read. Falls back to detector. */
+  reason?: string;
   message: string;
 }
 
@@ -841,6 +843,7 @@ function noteUnchangedRead(
     return {
       level: "block",
       detector: "exploration_budget",
+      reason: "repeated-file-read",
       message: `BLOCKED: ${filePath} was already read ${seen} times and has not changed since ${when}. Reuse the content you already have.`,
     };
   }
@@ -875,6 +878,7 @@ export function checkExplorationBudget(
       return warnOnce(state, "grep-budget", {
         level: "warn",
         detector: "exploration_budget",
+        reason: "grep-budget",
         message: `You have used Grep ${state.grepCount} times. Use the symbol index from the context bundle (file and line) instead of searching again.`,
       });
     }
@@ -1062,6 +1066,7 @@ function logGuardEvent(
     guardEvent: result.level,
     guardLevel: result.level,
     guardDetector: result.detector,
+    guardReason: result.reason || result.detector,
     guardMessage: result.message.slice(0, 200),
   };
   fs.appendFileSync(jsonlPath, JSON.stringify(record) + "\n");

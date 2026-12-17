@@ -43,6 +43,7 @@ interface AnyRecord {
   guardEvent?: string;
   guardLevel?: string;
   guardDetector?: string;
+  guardReason?: string;
   filePath?: string | null;
   mcpServerName?: string | null;
   toolNameMcp?: string;
@@ -186,6 +187,8 @@ interface ConvSummary {
   readStreak: Record<string, number>;
   maxUnchangedReads: Record<string, number>;
   writeCounts: Record<string, number>;
+  guardBlockReasons: Record<string, number>;
+  guardWarnReasons: Record<string, number>;
 }
 
 interface DaySummary {
@@ -207,6 +210,8 @@ interface Summary {
   totalInputTokens: number;
   totalOutputTokens: number;
   totalCacheReadTokens: number;
+  guardBlockReasons: Record<string, number>;
+  guardWarnReasons: Record<string, number>;
   byConversation: Map<string, ConvSummary>;
   byDay: Map<string, DaySummary>;
   warnings: string[];
@@ -374,6 +379,8 @@ export function summarize(records: AnyRecord[]): Summary {
     totalInputTokens: 0,
     totalOutputTokens: 0,
     totalCacheReadTokens: 0,
+    guardBlockReasons: {},
+    guardWarnReasons: {},
     byConversation: new Map(),
     byDay: new Map(),
     warnings: [],
@@ -410,6 +417,8 @@ export function summarize(records: AnyRecord[]): Summary {
         readStreak: {},
         maxUnchangedReads: {},
         writeCounts: {},
+        guardBlockReasons: {},
+        guardWarnReasons: {},
       });
     }
     const ce = s.byConversation.get(conv)!;
@@ -495,15 +504,20 @@ export function summarize(records: AnyRecord[]): Summary {
 
     if (event === "guard" || r.guardEvent) {
       const level = r.guardLevel || r.guardEvent || "";
+      const reason = r.guardReason || r.guardDetector || "unspecified";
       if (level === "warn") {
         s.totalGuardWarns++;
         ce.guardWarns++;
         de.guardWarns++;
+        ce.guardWarnReasons[reason] = (ce.guardWarnReasons[reason] || 0) + 1;
+        s.guardWarnReasons[reason] = (s.guardWarnReasons[reason] || 0) + 1;
       }
       if (level === "block") {
         s.totalGuardBlocks++;
         ce.guardBlocks++;
         de.guardBlocks++;
+        ce.guardBlockReasons[reason] = (ce.guardBlockReasons[reason] || 0) + 1;
+        s.guardBlockReasons[reason] = (s.guardBlockReasons[reason] || 0) + 1;
       }
     }
 
@@ -570,6 +584,13 @@ function fmt(n: number): string {
   return n.toLocaleString("en-US");
 }
 
+function formatReasons(counts: Record<string, number>): string {
+  return Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])
+    .map(([reason, count]) => `${reason}:${count}`)
+    .join("  ");
+}
+
 function printReport(s: Summary) {
   console.log("\n═══════════════════════════════════════");
   console.log("  Token Usage Report");
@@ -580,6 +601,10 @@ function printReport(s: Summary) {
   console.log(`Total compactions:  ${fmt(s.totalCompactions)}`);
   console.log(`Guard warnings:     ${fmt(s.totalGuardWarns)}`);
   console.log(`Guard blocks:       ${fmt(s.totalGuardBlocks)}`);
+  const blockReasons = formatReasons(s.guardBlockReasons);
+  const warnReasons = formatReasons(s.guardWarnReasons);
+  if (blockReasons) console.log(`Block reasons:      ${blockReasons}`);
+  if (warnReasons) console.log(`Warning reasons:    ${warnReasons}`);
   if (s.totalInputTokens > 0) {
     console.log(`Input tokens:       ${fmt(s.totalInputTokens)}`);
     console.log(`Output tokens:      ${fmt(s.totalOutputTokens)}`);
@@ -633,6 +658,10 @@ function printReport(s: Summary) {
         `    Re-read files: ${reReads.map(([f, c]) => `${f.split("/").pop()}(${c}x)`).join("  ")}`,
       );
     }
+    const convBlocks = formatReasons(ce.guardBlockReasons);
+    const convWarns = formatReasons(ce.guardWarnReasons);
+    if (convBlocks) console.log(`    Block reasons: ${convBlocks}`);
+    if (convWarns) console.log(`    Warning reasons: ${convWarns}`);
   }
 
   console.log("\n── Per Day ──\n");
