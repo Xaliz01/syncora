@@ -1,6 +1,0 @@
----
-description: "Call build_context_bundle once, then use normal file tools"
-alwaysApply: true
----
-
-Call `build_context_bundle` once at the start of a task (default budget about 4000 tokens), then work with Read, Grep, and edits. Keep tests targeted during iteration.

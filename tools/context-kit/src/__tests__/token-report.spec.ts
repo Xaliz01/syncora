@@ -1,9 +1,13 @@
+import * as fs from "fs";
+import * as path from "path";
 import {
   editPairedReads,
   formatConversationDetail,
+  mcpBundleConfigured,
   prepareUsageRecords,
   summarize,
 } from "../token-report";
+import { makeTestDir } from "./tmp-dir";
 
 describe("MCP report dedupe and attribution", () => {
   it("merges a server event with the hook event and keeps the conversation", () => {
@@ -605,5 +609,80 @@ describe("MCP report dedupe and attribution", () => {
       },
     ]);
     expect(late.size).toBe(0);
+  });
+});
+
+describe("stop token totals and bundle waste flag", () => {
+  it("sums tokens across stop events and ignores other events", () => {
+    const summary = summarize([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "stop",
+        conversationId: "c1",
+        status: "completed",
+        inputTokens: 1000,
+        outputTokens: 100,
+        cacheReadTokens: 400,
+      },
+      {
+        timestamp: "2026-12-16T10:05:00.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath: "src/item.ts",
+        inputTokens: 9000,
+        outputTokens: 900,
+        cacheReadTokens: 900,
+      },
+      {
+        timestamp: "2026-12-16T10:10:00.000Z",
+        event: "stop",
+        conversationId: "c1",
+        status: "completed",
+        inputTokens: 500,
+        outputTokens: 50,
+        cacheReadTokens: 200,
+      },
+    ]);
+    const conv = summary.byConversation.get("c1")!;
+    expect(conv.inputTokens).toBe(1500);
+    expect(conv.outputTokens).toBe(150);
+    expect(conv.cacheReadTokens).toBe(600);
+    expect(summary.totalInputTokens).toBe(1500);
+    expect(summary.totalOutputTokens).toBe(150);
+    expect(summary.totalCacheReadTokens).toBe(600);
+  });
+
+  it("warns about a missing bundle only when the repo configures that MCP server", () => {
+    const reads = Array.from({ length: 11 }, (_, index) => ({
+      timestamp: `2026-12-16T10:00:${String(index).padStart(2, "0")}.000Z`,
+      event: "postToolUse",
+      conversationId: "c1",
+      toolName: "Read",
+      filePath: `src/file-${index}.ts`,
+    }));
+    const quiet = summarize(reads);
+    expect(quiet.warnings.some((warning) => warning.includes("did NOT use"))).toBe(false);
+    const loud = summarize(reads, { bundleExpected: true });
+    expect(loud.warnings.some((warning) => warning.includes("did NOT use"))).toBe(true);
+
+    const root = makeTestDir("ck-mcp-flag-");
+    expect(mcpBundleConfigured(root)).toBe(false);
+    fs.mkdirSync(path.join(root, ".cursor"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, ".cursor", "mcp.json"),
+      JSON.stringify({
+        mcpServers: { other: { command: "npx", args: ["-y", "some-other-server"] } },
+      }),
+    );
+    expect(mcpBundleConfigured(root)).toBe(false);
+    fs.writeFileSync(
+      path.join(root, ".cursor", "mcp.json"),
+      JSON.stringify({
+        mcpServers: { kit: { command: "npx", args: ["-y", "@example/context-kit", "mcp"] } },
+      }),
+    );
+    expect(mcpBundleConfigured(root)).toBe(true);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 });

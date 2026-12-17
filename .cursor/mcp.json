@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "context-kit": {
-      "command": "npx",
-      "args": ["-y", "@planwise/context-kit", "mcp"]
-    }
-  }
-}

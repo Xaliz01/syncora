@@ -446,7 +446,25 @@ function isWriteTool(name: string | null | undefined): boolean {
   );
 }
 
-export function summarize(records: AnyRecord[]): Summary {
+/** True when this project's MCP config can serve the context bundle. */
+export function mcpBundleConfigured(projectRoot: string): boolean {
+  const mcpPath = path.join(projectRoot, ".cursor", "mcp.json");
+  let parsed: { mcpServers?: Record<string, { command?: unknown; args?: unknown }> };
+  try {
+    parsed = JSON.parse(fs.readFileSync(mcpPath, "utf-8"));
+  } catch {
+    return false;
+  }
+  const servers = parsed?.mcpServers;
+  if (!servers || typeof servers !== "object") return false;
+  return Object.values(servers).some((server) => {
+    const args = Array.isArray(server?.args) ? server.args : [];
+    const parts = [server?.command, ...args].filter((part) => typeof part === "string");
+    return parts.join(" ").includes("context-kit");
+  });
+}
+
+export function summarize(records: AnyRecord[], options?: { bundleExpected?: boolean }): Summary {
   records = prepareUsageRecords(records);
   const pairedReads = editPairedReads(records);
   const bundleFilesByConv = new Map<string, Set<string>>();
@@ -610,17 +628,21 @@ export function summarize(records: AnyRecord[]): Summary {
       }
     }
 
-    if (r.inputTokens) {
-      ce.inputTokens += r.inputTokens;
-      s.totalInputTokens += r.inputTokens;
-    }
-    if (r.outputTokens) {
-      ce.outputTokens += r.outputTokens;
-      s.totalOutputTokens += r.outputTokens;
-    }
-    if (r.cacheReadTokens) {
-      ce.cacheReadTokens += r.cacheReadTokens;
-      s.totalCacheReadTokens += r.cacheReadTokens;
+    // Each stop is one turn. A follow-up in the same conversation emits another stop
+    // with that turn's tokens, so the totals are the sum, not the last stop.
+    if (r.event === "stop" || r.event === "csv-import") {
+      if (r.inputTokens) {
+        ce.inputTokens += r.inputTokens;
+        s.totalInputTokens += r.inputTokens;
+      }
+      if (r.outputTokens) {
+        ce.outputTokens += r.outputTokens;
+        s.totalOutputTokens += r.outputTokens;
+      }
+      if (r.cacheReadTokens) {
+        ce.cacheReadTokens += r.cacheReadTokens;
+        s.totalCacheReadTokens += r.cacheReadTokens;
+      }
     }
   }
 
@@ -631,7 +653,7 @@ export function summarize(records: AnyRecord[]): Summary {
     if (ce.toolCalls > 150) s.warnings.push(`⚠ "${convId}" made ${ce.toolCalls} tool calls.`);
     if (ce.guardBlocks > 0)
       s.warnings.push(`⚠ "${convId}" was blocked ${ce.guardBlocks}x by guard.`);
-    if (!ce.bundleUsed && ce.toolCalls > 10)
+    if (options?.bundleExpected && !ce.bundleUsed && ce.toolCalls > 10)
       s.warnings.push(`⚠ "${convId}" did NOT use build_context_bundle.`);
     const unchanged = Object.entries(ce.maxUnchangedReads)
       .filter(([, count]) => count >= 3)
@@ -809,7 +831,8 @@ export function runTokenReport(rootArg?: string): void {
     }
   }
 
-  const summary = summarize(records);
+  const root = resolveProjectRoot({ explicit: rootArg }) || process.cwd();
+  const summary = summarize(records, { bundleExpected: mcpBundleConfigured(root) });
   printReport(summary);
 }
 
