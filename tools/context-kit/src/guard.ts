@@ -79,8 +79,8 @@ export interface GuardConfig {
     enabled: boolean;
     warnAtReads: number;
     warnRepeatedFileReads: number;
-    /** Unchanged reads at or above this count are denied. Defaults to warnRepeatedFileReads. */
-    blockRepeatedFileReads?: number;
+    /** When set to a positive number, unchanged reads at or above this count are denied. Null disables blocking. */
+    blockRepeatedFileReads?: number | null;
     /** Warn once when Grep calls reach this count. Default 10. */
     warnAtGreps?: number;
   };
@@ -199,7 +199,7 @@ export function loadConfig(configPath?: string | null): GuardConfig {
       enabled: true,
       warnAtReads: 30,
       warnRepeatedFileReads: 3,
-      blockRepeatedFileReads: 3,
+      blockRepeatedFileReads: null,
       warnAtGreps: 10,
     },
     terminalPolling: { warnAfter: 10, blockAfter: 15 },
@@ -802,7 +802,7 @@ export function checkTerminalPolling(
     return { level: "ok", detector: "terminal_polling", message: "" };
 
   const ti = input.tool_input as Record<string, unknown> | undefined;
-  const filePath = (ti?.path as string) || (ti?.file_path as string) || "";
+  const filePath = toolFilePath(ti);
   if (!isTerminalPollPath(filePath))
     return { level: "ok", detector: "terminal_polling", message: "" };
 
@@ -879,8 +879,20 @@ function pickLine(input: Record<string, unknown>, keys: string[]): number | null
  */
 export function readRangeKey(filePath: string, toolInput?: Record<string, unknown>): string {
   const ti = toolInput || {};
-  let start = pickLine(ti, ["offset", "start_line", "startLine", "line"]);
-  let end = pickLine(ti, ["end_line", "endLine"]);
+  let start = pickLine(ti, [
+    "offset",
+    "start_line",
+    "startLine",
+    "start_line_one_indexed",
+    "start_line_one_indexed_inclusive",
+    "line",
+  ]);
+  let end = pickLine(ti, [
+    "end_line",
+    "endLine",
+    "end_line_one_indexed_inclusive",
+    "end_line_one_indexed",
+  ]);
   const limit = pickLine(ti, ["limit"]);
   if (end == null && start != null && limit != null) end = start + Math.max(limit, 1) - 1;
   if (start == null && limit != null) {
@@ -899,8 +911,19 @@ export function readRangeKey(filePath: string, toolInput?: Record<string, unknow
       end = asLineNumber(ti.lines[1]);
     } else if (ti.lines && typeof ti.lines === "object") {
       const range = ti.lines as Record<string, unknown>;
-      start = pickLine(range, ["start", "startLine", "offset"]);
-      end = pickLine(range, ["end", "endLine"]);
+      start = pickLine(range, [
+        "start",
+        "startLine",
+        "start_line_one_indexed",
+        "start_line_one_indexed_inclusive",
+        "offset",
+      ]);
+      end = pickLine(range, [
+        "end",
+        "endLine",
+        "end_line_one_indexed_inclusive",
+        "end_line_one_indexed",
+      ]);
     }
   }
   if (start == null && end == null) return filePath;
@@ -930,14 +953,13 @@ function noteUnchangedRead(
   }
   state.fileSignatures[filePath] = signature;
   const seen = state.filesRead[rangeKey] || 0;
-  const blockAt =
-    config.explorationBudget.blockRepeatedFileReads ??
-    config.explorationBudget.warnRepeatedFileReads ??
-    3;
-  if (seen + 1 >= blockAt) {
-    const when = state.fileReadAt[rangeKey] || "earlier in this conversation";
+  const warnAt = config.explorationBudget.warnRepeatedFileReads ?? 3;
+  const blockRaw = config.explorationBudget.blockRepeatedFileReads;
+  const blockAt = typeof blockRaw === "number" && blockRaw > 0 ? blockRaw : null;
+  const when = state.fileReadAt[rangeKey] || "earlier in this conversation";
+  const label = rangeKey === filePath ? filePath : rangeKey.replace("#", " ");
+  if (blockAt != null && seen + 1 >= blockAt) {
     state.blocks.push(`unchanged-reread:${rangeKey}`);
-    const label = rangeKey === filePath ? filePath : rangeKey.replace("#", " ");
     return {
       level: "block",
       detector: "exploration_budget",
@@ -947,7 +969,21 @@ function noteUnchangedRead(
   }
   state.filesRead[rangeKey] = seen + 1;
   state.fileReadAt[rangeKey] = new Date().toISOString();
+  if (seen + 1 >= warnAt) {
+    return warnOnce(state, `repeated-file-read:${rangeKey}`, {
+      level: "warn",
+      detector: "exploration_budget",
+      reason: "repeated-file-read",
+      message: `WARNING: ${label} was already read ${seen} times and has not changed since ${when}. Reuse the content you already have.`,
+    });
+  }
   return { level: "ok", detector: "exploration_budget", message: "" };
+}
+
+function toolFilePath(ti: Record<string, unknown> | undefined): string {
+  if (!ti) return "";
+  const value = ti.path || ti.file_path || ti.target_file;
+  return typeof value === "string" ? value : "";
 }
 
 export function checkExplorationBudget(
@@ -963,7 +999,7 @@ export function checkExplorationBudget(
     return { level: "ok", detector: "exploration_budget", message: "" };
 
   const ti = input.tool_input as Record<string, unknown> | undefined;
-  const filePath = (ti?.path as string) || (ti?.file_path as string) || "";
+  const filePath = toolFilePath(ti);
 
   if (isTerminalPollPath(filePath))
     return { level: "ok", detector: "exploration_budget", message: "" };
@@ -1189,7 +1225,7 @@ export function handlePreToolUse(
   const toolName = ((input.tool_name as string) || "").toLowerCase();
   if (WRITE_TOOLS.has(toolName)) {
     const ti = input.tool_input as Record<string, unknown> | undefined;
-    const edited = (ti?.path as string) || (ti?.file_path as string) || "";
+    const edited = toolFilePath(ti);
     if (edited) noteFileModified(state, edited);
   }
 

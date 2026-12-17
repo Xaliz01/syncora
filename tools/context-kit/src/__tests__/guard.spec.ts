@@ -71,7 +71,7 @@ function freshConfig(): GuardConfig {
       enabled: true,
       warnAtReads: 30,
       warnRepeatedFileReads: 3,
-      blockRepeatedFileReads: 3,
+      blockRepeatedFileReads: null,
       warnAtGreps: 10,
     },
     terminalPolling: { warnAfter: 10, blockAfter: 15 },
@@ -608,12 +608,12 @@ describe("handlePreToolUse", () => {
     });
     expect(r.permission).toBe("deny");
   });
-  it("denies a Read only after the unchanged-file threshold", () => {
+  it("warns on a Read after the unchanged-file threshold", () => {
     const state = freshState();
     const input = { tool_name: "Read", tool_input: { path: "/same.ts" } };
-    expect(handlePreToolUse(freshConfig(), state, input).permission).not.toBe("deny");
-    expect(handlePreToolUse(freshConfig(), state, input).permission).not.toBe("deny");
-    expect(handlePreToolUse(freshConfig(), state, input).permission).toBe("deny");
+    expect(handlePreToolUse(freshConfig(), state, input).permission).toBeUndefined();
+    expect(handlePreToolUse(freshConfig(), state, input).permission).toBeUndefined();
+    expect(handlePreToolUse(freshConfig(), state, input).permission).toBe("allow");
   });
 });
 
@@ -1042,7 +1042,7 @@ describe("checkExplorationBudget", () => {
     expect(state.readGrepCount).toBe(1);
   });
 
-  it("blocks a repeated read of an unchanged file", () => {
+  it("warns on a repeated read and still allows it", () => {
     const cfg = freshConfig();
     const state = freshState({
       filesRead: { "/a.ts": 2 },
@@ -1052,10 +1052,36 @@ describe("checkExplorationBudget", () => {
       tool_name: "Read",
       tool_input: { path: "/a.ts" },
     });
-    expect(r.level).toBe("block");
+    expect(r.level).toBe("warn");
     expect(r.message).toContain("/a.ts");
     expect(r.message).toContain("was already read");
     expect(r.message).toContain("2026-12-16T12:00:00.000Z");
+    const allowed = handlePreToolUse(
+      cfg,
+      freshState({
+        filesRead: { "/a.ts": 2 },
+        fileReadAt: { "/a.ts": "2026-12-16T12:00:00.000Z" },
+      }),
+      {
+        tool_name: "Read",
+        tool_input: { path: "/a.ts" },
+      },
+    );
+    expect(allowed.permission).toBe("allow");
+  });
+
+  it("blocks a repeated read only when blocking is configured", () => {
+    const cfg = freshConfig();
+    cfg.explorationBudget.blockRepeatedFileReads = 3;
+    const state = freshState({
+      filesRead: { "/a.ts": 2 },
+      fileReadAt: { "/a.ts": "2026-12-16T12:00:00.000Z" },
+    });
+    const r = checkExplorationBudget(cfg, state, {
+      tool_name: "Read",
+      tool_input: { path: "/a.ts" },
+    });
+    expect(r.level).toBe("block");
     const denied = handlePreToolUse(cfg, state, {
       tool_name: "Read",
       tool_input: { path: "/a.ts" },
@@ -1065,6 +1091,7 @@ describe("checkExplorationBudget", () => {
 
   it("records the block reason in the token log", () => {
     const cfg = freshConfig();
+    cfg.explorationBudget.blockRepeatedFileReads = 3;
     const state = freshState({
       filesRead: { "/a.ts": 2 },
       fileReadAt: { "/a.ts": "2026-12-16T12:00:00.000Z" },
@@ -1103,6 +1130,7 @@ describe("checkExplorationBudget", () => {
 
   it("blocks every further read until the file changes", () => {
     const cfg = freshConfig();
+    cfg.explorationBudget.blockRepeatedFileReads = 3;
     const state = freshState({ filesRead: { "/a.ts": 2 } });
     const r1 = checkExplorationBudget(cfg, state, {
       tool_name: "Read",
@@ -1124,7 +1152,7 @@ describe("checkExplorationBudget", () => {
     expect(state.filesRead["/project/"]).toBeUndefined();
   });
 
-  it("blocks the third unchanged read, including a bundle file", () => {
+  it("warns once on the third unchanged read, including a bundle file", () => {
     const cfg = freshConfig();
     const state = freshState({
       bundleServed: true,
@@ -1136,11 +1164,11 @@ describe("checkExplorationBudget", () => {
     };
     expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
     expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
-    const blocked = checkExplorationBudget(cfg, state, input);
-    expect(blocked.level).toBe("block");
-    expect(blocked.message).toContain("has not changed");
-    expect(blocked.message).toMatch(/\d{4}-\d{2}-\d{2}T/);
-    expect(checkExplorationBudget(cfg, state, input).level).toBe("block");
+    const warned = checkExplorationBudget(cfg, state, input);
+    expect(warned.level).toBe("warn");
+    expect(warned.message).toContain("has not changed");
+    expect(warned.message).toMatch(/\d{4}-\d{2}-\d{2}T/);
+    expect(checkExplorationBudget(cfg, state, input).level).toBe("ok");
     expect(state.readGrepCount).toBe(0);
   });
 
@@ -1172,9 +1200,25 @@ describe("checkExplorationBudget", () => {
     expect(read(161).level).toBe("ok");
     expect(readRangeKey(filePath, { offset: 1, limit: 40 })).toBe(`${filePath}#1-40`);
     expect(readRangeKey(filePath, { start_line: 1, end_line: 40 })).toBe(`${filePath}#1-40`);
+    expect(
+      readRangeKey(filePath, {
+        start_line_one_indexed: 10,
+        end_line_one_indexed_inclusive: 40,
+      }),
+    ).toBe(`${filePath}#10-40`);
     expect(read(1).level).toBe("ok");
-    expect(read(1).level).toBe("block");
+    expect(read(1).level).toBe("warn");
     expect(read(41).level).toBe("ok");
+    const cursor = checkExplorationBudget(cfg, state, {
+      tool_name: "Read",
+      tool_input: {
+        target_file: "/repo/domain/widgets/other.ts",
+        start_line_one_indexed: 3,
+        end_line_one_indexed_inclusive: 9,
+      },
+    });
+    expect(cursor.level).toBe("ok");
+    expect(state.filesRead["/repo/domain/widgets/other.ts#3-9"]).toBe(1);
   });
 
   it("allows a re-read after the file is written", () => {

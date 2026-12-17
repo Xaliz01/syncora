@@ -614,6 +614,41 @@ describe("get_route", () => {
     expect(byPaths.routes[0].handler).toBe("findOne");
     fs.rmSync(root, { recursive: true, force: true });
   });
+
+  it("prefers an exact handler and an exact path over a longer partial name", () => {
+    const { lookupRoutes } = require("../mcp-server");
+    const map = {
+      controllers: [
+        {
+          name: "WidgetsController",
+          basePath: "/widgets",
+          file: "http/widgets.controller.ts",
+          guards: [],
+          routes: [
+            {
+              method: "POST",
+              path: "types",
+              handler: "createWidgetType",
+              guards: [],
+              permissions: [],
+            },
+            { method: "POST", path: "", handler: "createWidget", guards: [], permissions: [] },
+            { method: "GET", path: ":id", handler: "findOne", guards: [], permissions: [] },
+            { method: "GET", path: "", handler: "list", guards: [], permissions: [] },
+          ],
+        },
+      ],
+    };
+    expect(lookupRoutes(map, "/missing", { handler: "createWidget" }).handler).toBe("createWidget");
+    expect(lookupRoutes(map, "/missing", { handler: "create" }).handler).toBe("createWidget");
+    expect(lookupRoutes(map, "/missing", { method: "GET", path: "/widgets" }).handler).toBe("list");
+    expect(lookupRoutes(map, "/missing", { method: "GET", path: "/widgets/" }).handler).toBe(
+      "list",
+    );
+    expect(lookupRoutes(map, "/missing", { method: "POST", path: "/widgets" }).handler).toBe(
+      "createWidget",
+    );
+  });
 });
 
 describe("related tests", () => {
@@ -876,13 +911,66 @@ describe("batched type and provider lookup", () => {
     expect(batch.types).toHaveLength(2);
     expect(batch.types[0].name).toBe("Widget");
     expect(batch.types[1].error).toContain("not found");
-    const providers = lookupProviders(map, { names: ["WidgetsService", "OtherService"] });
+    const providers = lookupProviders(map, "/missing", {
+      names: ["WidgetsService", "OtherService"],
+    });
     expect(providers.providers.map((item: { name: string }) => item.name)).toEqual([
       "WidgetsService",
       "OtherService",
     ]);
-    const single = lookupProviders(map, { name: "WidgetsService" });
+    const single = lookupProviders(map, "/missing", { name: "WidgetsService" });
     expect(single.name).toBe("WidgetsService");
     expect(single.providers).toBeUndefined();
+  });
+
+  it("returns the provider source and a clean type snippet", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const { lookupDtos, lookupProviders } = require("../mcp-server");
+    const root = makeTestDir("ck-provider-");
+    const providerFile = "domain/widgets.service.ts";
+    const typeFile = "shared/widget.ts";
+    fs.mkdirSync(path.join(root, "domain"), { recursive: true });
+    fs.mkdirSync(path.join(root, "shared"), { recursive: true });
+    const providerSource = [
+      "@Injectable()",
+      "export class WidgetsService {",
+      "  create() {",
+      "    return { id: 1 };",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    const typeSource = "export interface Widget {\n  id: string;\n}\n";
+    fs.writeFileSync(path.join(root, providerFile), providerSource);
+    fs.writeFileSync(path.join(root, typeFile), typeSource);
+    const map = {
+      sharedTypes: [{ name: "Widget", kind: "interface", file: typeFile, members: ["id"] }],
+      providers: [{ name: "WidgetsService", file: providerFile, kind: "service" }],
+    };
+    const provider = lookupProviders(map, root, { name: "WidgetsService" });
+    expect(provider.file).toBe(providerFile);
+    expect(provider.startLine).toBe(1);
+    expect(provider.endLine).toBe(6);
+    expect(provider.body).toContain("return { id: 1 }");
+    expect(provider.body).toContain("@Injectable()");
+    const hidden = lookupProviders(map, root, { name: "WidgetsService", includeSource: false });
+    expect(hidden.body).toBeUndefined();
+    expect(hidden.startLine).toBe(1);
+    const batch = lookupProviders(map, root, { names: ["WidgetsService"] });
+    expect(batch.providers[0].body).toContain("WidgetsService");
+    const huge = `export class WidgetsService {\n  note = "${"x".repeat(7000)}";\n}\n`;
+    fs.writeFileSync(path.join(root, providerFile), huge);
+    const wide = lookupProviders(map, root, { name: "WidgetsService" });
+    const narrow = lookupProviders(map, root, { names: ["WidgetsService"] });
+    expect(wide.body.length).toBeLessThanOrEqual(6000 + "\n… [truncated]".length);
+    expect(wide.body).toContain("[truncated]");
+    expect(narrow.providers[0].body.length).toBeLessThanOrEqual(3000 + "\n… [truncated]".length);
+    const dto = lookupDtos(map, root, { name: "Widget" });
+    expect(dto.snippet).toContain("export interface Widget");
+    expect(dto.snippet).toContain("id: string");
+    expect(dto.startLine).toBe(1);
+    expect(dto.endLine).toBe(3);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 });

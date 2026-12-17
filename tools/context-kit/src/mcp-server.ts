@@ -120,7 +120,7 @@ const TOOL_DEFS = [
   {
     name: "get_route",
     description:
-      "Get a route handler, including its file, line range, and method body. Pass one handler or path, or several at once via routes or paths, so you do not Grep or Read the controller afterward. Pass projectRoot.",
+      "Get a route handler, including its file, line range, and method body. An exact method, path, or handler name wins over a longer partial name. Pass one handler or path, or several at once via routes or paths, so you do not Grep or Read the controller afterward. Pass projectRoot.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -180,7 +180,7 @@ const TOOL_DEFS = [
   {
     name: "get_provider",
     description:
-      "Get a service, port, mapper, or other provider. Pass name for one provider, or names (up to 20) to fetch several in one call. Pass projectRoot.",
+      "Get a service, port, mapper, or other provider, including its file, line range, and source. Pass name for one provider, or names (up to 20). includeSource defaults to true, so you do not Read the file afterward. Pass projectRoot.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -189,6 +189,15 @@ const TOOL_DEFS = [
           type: "array",
           description: "Batch lookup. Up to 20 provider names in one call.",
           items: { type: "string" },
+        },
+        includeSource: {
+          type: "boolean",
+          description:
+            "Include the provider source. Defaults to true. Large sources are truncated.",
+        },
+        includeBody: {
+          type: "boolean",
+          description: "Alias of includeSource. Defaults to true.",
         },
         ...PROJECT_ROOT_PROP,
       },
@@ -864,6 +873,48 @@ export function readMethodSpan(
   return { startLine: start + 1, endLine: end + 1, body };
 }
 
+const MAX_PROVIDER_SOURCE_CHARS = 6000;
+const MAX_PROVIDER_BATCH_CHARS = 3000;
+
+/** Class, function, or type declaration for a name, including the decorators above it. */
+export function readNamedSource(
+  source: string,
+  name: string,
+  maxChars: number,
+): { startLine: number; endLine: number; body: string } | null {
+  if (!name) return null;
+  const lines = source.split("\n");
+  const decl = new RegExp(
+    `^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?(?:async\\s+)?(?:class|function|const|let|interface|type|enum)\\s+${escapeRegExp(name)}\\b`,
+  );
+  let declIndex = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (decl.test(lines[i])) {
+      declIndex = i;
+      break;
+    }
+  }
+  if (declIndex < 0) return null;
+  let start = declIndex;
+  while (start > 0 && /^\s*@/.test(lines[start - 1])) start--;
+  let depth = 0;
+  let started = false;
+  let end = declIndex;
+  for (let i = declIndex; i < lines.length; i++) {
+    const opens = (lines[i].match(/\{/g) || []).length;
+    const closes = (lines[i].match(/\}/g) || []).length;
+    if (opens > 0) started = true;
+    depth += opens - closes;
+    end = i;
+    if (started && depth <= 0) break;
+    if (!started && i - declIndex > 6) break;
+  }
+  if (!started) end = declIndex;
+  let body = lines.slice(start, end + 1).join("\n");
+  if (body.length > maxChars) body = body.slice(0, maxChars) + "\n… [truncated]";
+  return { startLine: start + 1, endLine: end + 1, body };
+}
+
 interface RouteQuery {
   method?: string;
   path?: string;
@@ -874,28 +925,73 @@ function fullRoutePath(ctrl: { basePath?: string }, route: { path?: string }): s
   return (ctrl.basePath || "") + (route.path ? "/" + route.path : "");
 }
 
-function findFirstRoute(map: any, query: RouteQuery, mode: "or" | "and"): any | null {
+/** Leading slash, collapsed slashes, no trailing slash, case-insensitive. */
+export function normalizeRoutePath(value: string): string {
+  let text = value.trim().toLowerCase();
+  if (!text.startsWith("/")) text = `/${text}`;
+  text = text.replace(/\/+/g, "/");
+  if (text.length > 1 && text.endsWith("/")) text = text.slice(0, -1);
+  return text;
+}
+
+function tokenDistance(haystack: string, needle: string): number | null {
+  const at = haystack.indexOf(needle);
+  if (at < 0) return null;
+  return (haystack.length - needle.length) * 1000 + at;
+}
+
+/**
+ * Exact method+path, exact path, or exact handler always beat a longer name.
+ * Otherwise the shortest extra text wins, not the first substring in the map.
+ */
+function findBestRoute(map: any, query: RouteQuery, mode: "or" | "and"): any | null {
+  let best: { ctrl: any; route: any; fullPath: string; rank: number; distance: number } | null =
+    null;
   for (const ctrl of map.controllers || []) {
     for (const route of ctrl.routes || []) {
       const fullPath = fullRoutePath(ctrl, route);
       const methodOk =
         !query.method || String(route.method).toUpperCase() === query.method.toUpperCase();
-      const pathHit = !!query.path && fullPath.includes(query.path);
-      const handlerHit =
-        !!query.handler &&
-        String(route.handler).toLowerCase().includes(query.handler.toLowerCase());
+      if (!methodOk) continue;
+      const handler = String(route.handler || "");
+      const handlerQuery = (query.handler || "").trim();
+      const pathQuery = (query.path || "").trim();
+      const exactHandler = !!handlerQuery && handler.toLowerCase() === handlerQuery.toLowerCase();
+      const exactPath =
+        !!pathQuery && normalizeRoutePath(fullPath) === normalizeRoutePath(pathQuery);
+      const pathDistance = pathQuery
+        ? tokenDistance(normalizeRoutePath(fullPath), normalizeRoutePath(pathQuery))
+        : null;
+      const handlerDistance = handlerQuery
+        ? tokenDistance(handler.toLowerCase(), handlerQuery.toLowerCase())
+        : null;
+      const pathOk = pathDistance != null;
+      const handlerOk = handlerDistance != null;
       const matched =
         mode === "or"
-          ? methodOk && (pathHit || handlerHit)
-          : methodOk &&
-            (!query.path || pathHit) &&
-            (!query.handler || handlerHit) &&
-            !!(query.method || query.path || query.handler);
+          ? pathOk || handlerOk
+          : (!pathQuery || pathOk) &&
+            (!handlerQuery || handlerOk) &&
+            !!(query.method || pathQuery || handlerQuery);
       if (!matched) continue;
-      return { ctrl, route, fullPath };
+      let rank = 3;
+      if (exactPath && (!handlerQuery || exactHandler)) rank = 0;
+      else if (exactPath || exactHandler) rank = 1;
+      const distance =
+        (pathDistance ?? 0) +
+        (handlerDistance ?? 0) +
+        (pathQuery || handlerQuery ? 0 : fullPath.length);
+      const candidate = { ctrl, route, fullPath, rank, distance };
+      if (
+        !best ||
+        candidate.rank < best.rank ||
+        (candidate.rank === best.rank && candidate.distance < best.distance)
+      ) {
+        best = candidate;
+      }
     }
   }
-  return null;
+  return best;
 }
 
 function enrichRoute(hit: any, root: string, includeBody: boolean): any {
@@ -951,13 +1047,13 @@ export function lookupRoutes(map: any, root: string, args: any): any {
   if (batch) {
     return {
       routes: batch.map((query) => {
-        const hit = findFirstRoute(map, query, "and");
+        const hit = findBestRoute(map, query, "and");
         if (!hit) return { ...query, error: "Route not found. Use list_routes." };
         return enrichRoute(hit, root, includeBody);
       }),
     };
   }
-  const hit = findFirstRoute(
+  const hit = findBestRoute(
     map,
     { handler: args?.handler, path: args?.path, method: args?.method },
     "or",
@@ -985,7 +1081,21 @@ function lookupOneDto(map: any, root: string, name: string): any {
     (item: any) => String(item.name).toLowerCase() === key,
   );
   if (!found) return { name, error: `Type "${name}" not found.` };
-  return { ...found, snippet: readFileSnippet(found.file, root) };
+  const result: any = { ...found, file: found.file, startLine: null, endLine: null };
+  try {
+    const source = fs.readFileSync(path.join(root, found.file), "utf-8");
+    const span = readNamedSource(source, String(found.name), 12_000);
+    if (span) {
+      result.startLine = span.startLine;
+      result.endLine = span.endLine;
+      result.snippet = span.body;
+    } else {
+      result.snippet = readFileSnippet(found.file, root);
+    }
+  } catch {
+    result.snippet = `[file not found: ${found.file}]`;
+  }
+  return result;
 }
 
 export function lookupDtos(map: any, root: string, args: any): any {
@@ -997,21 +1107,59 @@ export function lookupDtos(map: any, root: string, args: any): any {
   return one;
 }
 
-function lookupOneProvider(map: any, name: string): any {
+function lookupOneProvider(
+  map: any,
+  root: string,
+  name: string,
+  includeSource: boolean,
+  maxChars: number,
+): any {
   const key = name.toLowerCase();
-  return (
-    (map.providers || []).find((item: any) => String(item.name).toLowerCase() === key) || {
-      name,
-      error: `Provider "${name}" not found.`,
+  const found = (map.providers || []).find((item: any) => String(item.name).toLowerCase() === key);
+  if (!found) return { name, error: `Provider "${name}" not found.` };
+  const result: any = {
+    ...found,
+    file: found.file,
+    startLine: null,
+    endLine: null,
+  };
+  try {
+    const source = fs.readFileSync(path.join(root, found.file), "utf-8");
+    const span = readNamedSource(source, String(found.name), maxChars);
+    if (span) {
+      result.startLine = span.startLine;
+      result.endLine = span.endLine;
+      if (includeSource) result.body = span.body;
+    } else if (includeSource) {
+      result.startLine = 1;
+      result.endLine = source.split("\n").length;
+      result.body =
+        source.length > maxChars ? source.slice(0, maxChars) + "\n… [truncated]" : source;
     }
-  );
+  } catch {
+    if (includeSource) result.body = null;
+  }
+  return result;
 }
 
-export function lookupProviders(map: any, args: any): any {
+export function lookupProviders(map: any, root: string, args: any): any {
+  const includeSource = args?.includeSource !== false && args?.includeBody !== false;
   const batch = collectNames(args);
-  if (batch) return { providers: batch.map((name) => lookupOneProvider(map, name)) };
+  if (batch) {
+    return {
+      providers: batch.map((name) =>
+        lookupOneProvider(map, root, name, includeSource, MAX_PROVIDER_BATCH_CHARS),
+      ),
+    };
+  }
   if (typeof args?.name !== "string" || !args.name.trim()) return { error: "Pass name or names." };
-  const one = lookupOneProvider(map, args.name.trim());
+  const one = lookupOneProvider(
+    map,
+    root,
+    args.name.trim(),
+    includeSource,
+    MAX_PROVIDER_SOURCE_CHARS,
+  );
   if (one.error && !one.file) return { error: one.error };
   return one;
 }
@@ -1403,7 +1551,7 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       return lookupDtos(map, root, args);
 
     case "get_provider":
-      return lookupProviders(map, args);
+      return lookupProviders(map, root, args);
 
     case "build_context_bundle": {
       const keywords = extractKeywords((args.task || "").toLowerCase());
