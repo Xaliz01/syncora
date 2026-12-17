@@ -254,10 +254,9 @@ export function runInit(opts?: { root?: string; global?: boolean }): void {
             "2. **Read only the files listed in the bundle.** Do not browse the codebase with Read/Grep first.",
             "3. If a specific symbol is missing from the bundle, use `get_schema` or `get_module`. For types or providers, call `get_dto` or `get_provider` once with `names` (up to 20). `get_provider` returns the source, file, and line range. For a controller method, call `get_route` once: it returns the method body, file, and line range, prefers an exact handler or path, and accepts several routes in one call (`routes` or `paths`). Use Grep only after that.",
             "",
-            "Run long commands (tests, build) with a blocking wait or the await tool, and read the result once. Never poll terminal output files while a command is still running. When it has finished, read the output once.",
+            "Run a long command with a blocking wait or the await tool, and read the result once. Never poll terminal output files while a command is still running. When it has finished, read the output once. Do not run unit tests or end-to-end tests at the end of a change unless the user explicitly asks for them. The developer launches those suites manually.",
             "Trust the bundle snippets and its symbol index. Do not re-read a file already included unless it was modified. Use the symbol index instead of Grep.",
             "Plan the change for each file, then apply it in one complete edit. Do not rewrite the same file in many small steps.",
-            "During intermediate iterations, run only the tests for the files or workspaces you changed. For the final check, follow this repository's own verification rules when it has them.",
             "",
           ].join("\n"),
         );

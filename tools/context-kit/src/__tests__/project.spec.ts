@@ -6,6 +6,7 @@ import {
   dataDir,
   mapPath,
   guardConfigPath,
+  ensureDataDir,
 } from "../project";
 import * as path from "path";
 import * as fs from "fs";
@@ -90,6 +91,90 @@ describe("resolveProjectRoot", () => {
     if (!fs.existsSync(SYNCORA + "/.context-kit")) return;
     const root = resolveProjectRoot({ workspaceRoots: roots });
     expect(root).toBe(SYNCORA);
+  });
+
+  it("sends a file-less event to the root that already has context-kit", () => {
+    const originalEnv = process.env.CONTEXT_KIT_PROJECT_ROOT;
+    delete process.env.CONTEXT_KIT_PROJECT_ROOT;
+    const unrelated = makeTestDir("ck-unrelated-");
+    const installed = makeTestDir("ck-installed-");
+    const conversationId = "conv-multi-" + Date.now();
+    try {
+      fs.mkdirSync(path.join(installed, ".context-kit"), { recursive: true });
+      fs.writeFileSync(path.join(installed, ".context-kit", "codebase-map.json"), "{}");
+      const resolved = resolveProjectRoot({
+        workspaceRoots: [unrelated, installed],
+        cwd: unrelated,
+        paths: [unrelated],
+        conversationId,
+      });
+      expect(resolved).toBe(path.resolve(installed));
+      if (resolved) ensureDataDir(resolved);
+      expect(fs.existsSync(path.join(unrelated, ".context-kit"))).toBe(false);
+
+      fs.mkdirSync(path.join(unrelated, ".context-kit"), { recursive: true });
+      fs.writeFileSync(path.join(installed, ".context-kit", "codebase-map.json"), "{}");
+      const configured = resolveProjectRoot({
+        workspaceRoots: [unrelated, installed],
+        cwd: unrelated,
+        conversationId: conversationId + "-bare",
+      });
+      expect(configured).toBe(path.resolve(installed));
+
+      const stateDir = path.join(installed, ".context-kit", "guard-state");
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(path.join(installed, ".context-kit", "guard-config.json"), "{}");
+      fs.mkdirSync(path.join(unrelated, ".context-kit"), { recursive: true });
+      fs.writeFileSync(path.join(unrelated, ".context-kit", "guard-config.json"), "{}");
+      fs.writeFileSync(path.join(stateDir, conversationId + ".json"), "{}");
+      const remembered = resolveProjectRoot({
+        workspaceRoots: [unrelated, installed],
+        cwd: unrelated,
+        conversationId,
+      });
+      expect(remembered).toBe(path.resolve(installed));
+
+      const previousCwd = process.cwd();
+      process.chdir(installed);
+      try {
+        const tied = resolveProjectRoot({
+          workspaceRoots: [unrelated, installed],
+          cwd: unrelated,
+          conversationId: conversationId + "-cwd",
+        });
+        expect(tied).toBe(path.resolve(installed));
+      } finally {
+        process.chdir(previousCwd);
+      }
+    } finally {
+      if (originalEnv === undefined) delete process.env.CONTEXT_KIT_PROJECT_ROOT;
+      else process.env.CONTEXT_KIT_PROJECT_ROOT = originalEnv;
+      fs.rmSync(unrelated, { recursive: true, force: true });
+      fs.rmSync(installed, { recursive: true, force: true });
+    }
+  });
+
+  it("lets a real file path win over the installed root", () => {
+    const originalEnv = process.env.CONTEXT_KIT_PROJECT_ROOT;
+    delete process.env.CONTEXT_KIT_PROJECT_ROOT;
+    const edited = makeTestDir("ck-edited-");
+    const installed = makeTestDir("ck-other-");
+    try {
+      fs.mkdirSync(path.join(installed, ".context-kit"), { recursive: true });
+      fs.writeFileSync(path.join(installed, ".context-kit", "repo-map.json"), "{}");
+      const filePath = path.join(edited, "src", "main.ts");
+      const resolved = resolveProjectRoot({
+        workspaceRoots: [edited, installed],
+        cwd: installed,
+        paths: [installed, filePath],
+      });
+      expect(resolved).toBe(path.resolve(edited));
+    } finally {
+      if (originalEnv === undefined) delete process.env.CONTEXT_KIT_PROJECT_ROOT;
+      else process.env.CONTEXT_KIT_PROJECT_ROOT = originalEnv;
+      fs.rmSync(edited, { recursive: true, force: true });
+      fs.rmSync(installed, { recursive: true, force: true });
+    }
   });
 });
 
@@ -237,8 +322,9 @@ describe("init", () => {
     expect(content).toContain("one complete edit");
     expect(content).toContain("several routes in one call");
     expect(content).toContain("names");
-    expect(content).toContain("final check");
-    expect(content).toContain("own verification rules");
+    expect(content).toContain("Do not run unit tests or end-to-end tests");
+    expect(content).toContain("The developer launches those suites manually.");
+    expect(content).not.toContain("own verification rules");
     expect(content).not.toContain("Do not run the whole repository suite");
   });
 

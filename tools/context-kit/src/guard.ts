@@ -38,6 +38,7 @@ import {
   guardStateDir,
   debugLogPath,
   bundleMarkerPath,
+  sanitizeConversationId,
   type BundleMarker,
 } from "./project";
 
@@ -224,7 +225,7 @@ export function loadState(conversationId: string, projectRoot?: string): Session
   const stateDir = projectRoot
     ? guardStateDir(projectRoot)
     : path.join(process.cwd(), ".context-kit", "guard-state");
-  const statePath = path.join(stateDir, `${sanitizeId(conversationId)}.json`);
+  const statePath = path.join(stateDir, `${sanitizeConversationId(conversationId)}.json`);
   if (fs.existsSync(statePath)) {
     try {
       const loaded = JSON.parse(fs.readFileSync(statePath, "utf-8"));
@@ -291,12 +292,8 @@ export function saveState(state: SessionState, projectRoot?: string): void {
     ? guardStateDir(projectRoot)
     : path.join(process.cwd(), ".context-kit", "guard-state");
   fs.mkdirSync(stateDir, { recursive: true });
-  const statePath = path.join(stateDir, `${sanitizeId(state.conversationId)}.json`);
+  const statePath = path.join(stateDir, `${sanitizeConversationId(state.conversationId)}.json`);
   fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
-}
-
-function sanitizeId(id: string): string {
-  return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100);
 }
 
 const EDIT_TOOLS = new Set([

@@ -3,11 +3,14 @@
  *
  * Smart multi-root workspace resolution:
  *   a. Explicit projectRoot param or CONTEXT_KIT_PROJECT_ROOT env
- *   b. Path matching: extract file paths from the hook payload,
- *      pick the workspace root with the longest prefix match
- *   c. Last resolved root for this conversation_id (session memory)
- *   d. The single workspace root that contains a .context-kit/ dir
- *   e. Process cwd if inside a root, then first root
+ *   b. A file path from the hook payload (not the workspace cwd),
+ *      longest prefix among workspace roots
+ *   c. When several roots remain, the one that already has context-kit:
+ *      a map or guard config beats a bare directory, a guard-state file
+ *      for this conversation breaks a tie, then process cwd
+ *   d. Last resolved root for this conversation_id (session memory)
+ *   e. The single workspace root that contains a .context-kit/ dir
+ *   f. Payload cwd if it sits inside a root, then the first root
  */
 
 import * as fs from "fs";
@@ -33,28 +36,42 @@ export function resolveProjectRoot(opts: {
     .filter((r) => fs.existsSync(r))
     .map((r) => path.resolve(r));
 
-  if (roots.length > 0 && opts.paths && opts.paths.length > 0) {
-    const matched = matchRootByPaths(roots, opts.paths);
+  const filePaths = (opts.paths || []).filter((candidate) => {
+    if (!candidate) return false;
+    if (opts.cwd && path.resolve(candidate) === path.resolve(opts.cwd)) return false;
+    return true;
+  });
+  if (roots.length > 0 && filePaths.length > 0) {
+    const matched = matchRootByPaths(roots, filePaths);
     if (matched) {
       if (opts.conversationId) saveSessionRoot(opts.conversationId, matched);
       return matched;
     }
   }
 
-  if (roots.length > 0 && opts.cwd) {
-    const matched = matchRootByPaths(roots, [opts.cwd]);
-    if (matched) {
-      if (opts.conversationId) saveSessionRoot(opts.conversationId, matched);
-      return matched;
+  if (roots.length > 1) {
+    const installed = pickInstalledRoot(roots, opts.conversationId, opts.cwd);
+    if (installed) {
+      if (opts.conversationId) saveSessionRoot(opts.conversationId, installed);
+      return installed;
     }
   }
 
   if (opts.conversationId) {
     const remembered = loadSessionRoot(opts.conversationId);
     if (remembered && roots.length > 0) {
-      if (roots.includes(remembered)) return remembered;
-    } else if (remembered && fs.existsSync(remembered)) {
+      if (roots.includes(remembered) && !installedRootDisagrees(roots, remembered))
+        return remembered;
+    } else if (remembered && fs.existsSync(remembered) && roots.length === 0) {
       return remembered;
+    }
+  }
+
+  if (roots.length > 0 && opts.cwd) {
+    const matched = matchRootByPaths(roots, [opts.cwd]);
+    if (matched && !installedRootDisagrees(roots, matched)) {
+      if (opts.conversationId) saveSessionRoot(opts.conversationId, matched);
+      return matched;
     }
   }
 
@@ -72,6 +89,77 @@ export function resolveProjectRoot(opts: {
 
   const startDir = opts.cwd || process.cwd();
   return walkUp(startDir);
+}
+
+const CONFIGURED_MARKERS = ["codebase-map.json", "repo-map.json", "guard-config.json"];
+
+export function sanitizeConversationId(id: string): string {
+  return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100);
+}
+
+function contextKitTier(root: string): number {
+  const dir = path.join(root, DATA_DIR);
+  if (!fs.existsSync(dir)) return 0;
+  if (CONFIGURED_MARKERS.some((name) => fs.existsSync(path.join(dir, name)))) return 2;
+  return 1;
+}
+
+function hasConversationState(root: string, conversationId: string): boolean {
+  const file = path.join(
+    root,
+    DATA_DIR,
+    "guard-state",
+    sanitizeConversationId(conversationId) + ".json",
+  );
+  return fs.existsSync(file);
+}
+
+function insideRoot(root: string, dir: string | undefined): boolean {
+  if (!dir) return false;
+  const resolved = path.resolve(dir);
+  return resolved === root || resolved.startsWith(root + path.sep);
+}
+
+/** Another workspace root already has context-kit, so this root must not win. */
+function installedRootDisagrees(roots: string[], candidate: string): boolean {
+  const best = Math.max(...roots.map(contextKitTier));
+  if (best === 0) return false;
+  return contextKitTier(candidate) < best;
+}
+
+/**
+ * Several workspace roots and no file path. Prefer a root that already has
+ * context-kit so a hook does not create .context-kit in an unrelated sibling.
+ * A map or guard config beats a bare directory. Guard state for this
+ * conversation, then the process cwd, breaks a tie.
+ */
+function pickInstalledRoot(
+  roots: string[],
+  conversationId: string | undefined,
+  cwd: string | undefined,
+): string | null {
+  const best = Math.max(...roots.map(contextKitTier));
+  if (best === 0) return null;
+  let candidates = roots.filter((root) => contextKitTier(root) === best);
+
+  if (conversationId) {
+    const withState = candidates.filter((root) => hasConversationState(root, conversationId));
+    if (withState.length === 1) return withState[0];
+    if (withState.length > 1) candidates = withState;
+  }
+
+  for (const hint of [process.cwd(), cwd]) {
+    const hit = candidates.filter((root) => insideRoot(root, hint));
+    if (hit.length === 1) return hit[0];
+  }
+
+  if (conversationId) {
+    const remembered = loadSessionRoot(conversationId);
+    if (remembered && candidates.includes(path.resolve(remembered)))
+      return path.resolve(remembered);
+  }
+
+  return candidates[0];
 }
 
 function matchRootByPaths(roots: string[], paths: string[]): string | null {

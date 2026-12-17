@@ -906,6 +906,31 @@ describe("resolveProjectFromHookPayload", () => {
     });
     expect(root).toBe("/agent/repos/syncora");
   });
+
+  it("keeps an MCP event on the workspace that has context-kit", () => {
+    const unrelated = makeTestDir("ck-guard-unrelated-");
+    const installed = makeTestDir("ck-guard-installed-");
+    const originalEnv = process.env.CONTEXT_KIT_PROJECT_ROOT;
+    delete process.env.CONTEXT_KIT_PROJECT_ROOT;
+    try {
+      fs.mkdirSync(path.join(installed, ".context-kit"), { recursive: true });
+      fs.writeFileSync(path.join(installed, ".context-kit", "codebase-map.json"), "{}");
+      const root = resolveProjectFromHookPayload({
+        workspace_roots: [unrelated, installed],
+        cwd: unrelated,
+        file_path: null,
+        hook_event_name: "beforeMCPExecution",
+        conversation_id: "conv-mcp-" + Date.now(),
+      });
+      expect(root).toBe(path.resolve(installed));
+      expect(fs.existsSync(path.join(unrelated, ".context-kit"))).toBe(false);
+    } finally {
+      if (originalEnv === undefined) delete process.env.CONTEXT_KIT_PROJECT_ROOT;
+      else process.env.CONTEXT_KIT_PROJECT_ROOT = originalEnv;
+      fs.rmSync(unrelated, { recursive: true, force: true });
+      fs.rmSync(installed, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("project resolution: multi-project concurrency", () => {
