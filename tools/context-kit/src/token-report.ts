@@ -227,7 +227,7 @@ export function normalizeToolName(name: string | null | undefined): string {
 }
 
 const MCP_SERVER_HOOK_WINDOW_MS = 10_000;
-const MCP_SPAN_SLACK_MS = 180_000;
+const MCP_ATTR_WINDOW_MS = 60_000;
 
 type PreparedRecord = AnyRecord & { mcpPrefixed?: boolean };
 type McpChannel = "server" | "after" | "prefixed" | "before" | "plain";
@@ -255,10 +255,93 @@ function sameConversation(left: PreparedRecord, right: PreparedRecord): boolean 
   return a === b || a === "unknown" || b === "unknown";
 }
 
+function isMcpHookRecord(record: PreparedRecord): boolean {
+  return (
+    record.event === "beforeMCPExecution" ||
+    record.event === "afterMCPExecution" ||
+    !!record.mcpPrefixed
+  );
+}
+
+function eventTime(record: PreparedRecord): number {
+  const at = Date.parse(record.timestamp || "");
+  return Number.isNaN(at) ? NaN : at;
+}
+
 /**
- * Normalize MCP tool names, collapse a server trace and the matching hook
- * event inside a short window, and assign server-side events that have no
- * conversation id to the conversation whose time span contains them.
+ * Server traces have no conversation id. Attach each one to the conversation
+ * whose events bracket that timestamp, or to the nearest real conversation
+ * within a minute. A matching MCP hook or a nearby tool call wins over a
+ * looser span. Leave the event unknown only when nothing is that close.
+ */
+function attributeServerEvents(records: PreparedRecord[]): void {
+  const byConversation = new Map<string, PreparedRecord[]>();
+  for (const record of records) {
+    const id = conversationIdOf(record);
+    if (id === "unknown") continue;
+    const group = byConversation.get(id) || [];
+    group.push(record);
+    byConversation.set(id, group);
+  }
+
+  for (const record of records) {
+    if (record.event !== "mcp" || conversationIdOf(record) !== "unknown") continue;
+    const at = eventTime(record);
+    if (Number.isNaN(at)) continue;
+    const toolName = normalizeToolName(record.toolName);
+    let bestId: string | null = null;
+    let bestScore = Infinity;
+
+    for (const [id, events] of byConversation) {
+      const times = events.map(eventTime).filter((time) => !Number.isNaN(time));
+      if (times.length === 0) continue;
+      const nearest = Math.min(...times.map((time) => Math.abs(time - at)));
+      const brackets = times.some((time) => time <= at) && times.some((time) => time >= at);
+      let sameToolHook = false;
+      let anyHook = false;
+      let nearbyTools = 0;
+      for (const event of events) {
+        const dt = Math.abs(eventTime(event) - at);
+        if (Number.isNaN(dt) || dt > MCP_ATTR_WINDOW_MS) continue;
+        if (isMcpHookRecord(event)) {
+          anyHook = true;
+          if (toolName && normalizeToolName(event.toolName) === toolName) sameToolHook = true;
+        }
+        if (event.event === "postToolUse" || event.toolName) nearbyTools++;
+      }
+      if (!brackets && nearest > MCP_ATTR_WINDOW_MS) continue;
+      const rank = sameToolHook
+        ? 0
+        : brackets && (anyHook || nearbyTools > 0)
+          ? 1
+          : brackets
+            ? 2
+            : anyHook
+              ? 3
+              : nearbyTools > 0
+                ? 4
+                : 5;
+      const score = rank * 1e15 + nearest * 1e3 - nearbyTools;
+      if (score < bestScore) {
+        bestScore = score;
+        bestId = id;
+      }
+    }
+    if (bestId) record.conversationId = bestId;
+  }
+}
+
+function copyBundleMetadata(target: PreparedRecord, source: PreparedRecord): void {
+  if (target.fileCount == null && source.fileCount != null) target.fileCount = source.fileCount;
+  if (target.tokenEstimate == null && source.tokenEstimate != null)
+    target.tokenEstimate = source.tokenEstimate;
+  if (target.files == null && source.files != null) target.files = source.files;
+}
+
+/**
+ * Normalize MCP tool names, attach server traces that have no conversation id
+ * to the active conversation, then collapse a server trace and the matching
+ * hook event inside a short window so the call is counted once.
  */
 export function prepareUsageRecords(records: AnyRecord[]): AnyRecord[] {
   const copy: PreparedRecord[] = records.map((record) => ({
@@ -266,6 +349,7 @@ export function prepareUsageRecords(records: AnyRecord[]): AnyRecord[] {
     toolName: record.toolName ? normalizeToolName(record.toolName) : record.toolName,
     mcpPrefixed: !!(record.toolName && /^MCP:/i.test(record.toolName)),
   }));
+  attributeServerEvents(copy);
   const suppressed = new Set<number>();
 
   for (let i = 0; i < copy.length; i++) {
@@ -289,45 +373,10 @@ export function prepareUsageRecords(records: AnyRecord[]): AnyRecord[] {
       ) {
         copy[keep].conversationId = conversationIdOf(copy[drop]);
       }
+      copyBundleMetadata(copy[keep], copy[drop]);
       suppressed.add(drop);
       if (drop === i) break;
     }
-  }
-
-  const spans = new Map<string, { min: number; max: number }>();
-  for (const record of copy) {
-    const conv = conversationIdOf(record);
-    if (conv === "unknown" || !record.timestamp) continue;
-    const at = Date.parse(record.timestamp);
-    if (Number.isNaN(at)) continue;
-    const span = spans.get(conv) || { min: at, max: at };
-    span.min = Math.min(span.min, at);
-    span.max = Math.max(span.max, at);
-    spans.set(conv, span);
-  }
-
-  for (const record of copy) {
-    if (record.event !== "mcp" || conversationIdOf(record) !== "unknown") continue;
-    const at = Date.parse(record.timestamp);
-    if (Number.isNaN(at)) continue;
-    let best: string | null = null;
-    let bestWidth = Infinity;
-    for (const [id, span] of spans) {
-      if (at < span.min || at > span.max) continue;
-      const width = span.max - span.min;
-      if (width < bestWidth) {
-        bestWidth = width;
-        best = id;
-      }
-    }
-    if (!best) {
-      const near: string[] = [];
-      for (const [id, span] of spans) {
-        if (at >= span.min - MCP_SPAN_SLACK_MS && at <= span.max + MCP_SPAN_SLACK_MS) near.push(id);
-      }
-      if (near.length === 1) best = near[0];
-    }
-    if (best) record.conversationId = best;
   }
 
   return copy

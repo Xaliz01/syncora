@@ -293,4 +293,167 @@ describe("MCP report dedupe and attribution", () => {
     ]);
     expect(summary.byConversation.get("c1")?.toolBreakdown["get_dto"]).toBe(2);
   });
+
+  it("attributes untagged server events to the nearest active conversation", () => {
+    const reads = Array.from({ length: 11 }, (_, index) => ({
+      timestamp: `2026-12-16T10:01:${String(index).padStart(2, "0")}.000Z`,
+      event: "postToolUse",
+      conversationId: "14be3a28",
+      toolName: "Read",
+      filePath: index === 0 ? "src/item.ts" : `src/other-${index}.ts`,
+    }));
+    const records = [
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "postToolUse",
+        conversationId: "earlier",
+        toolName: "Read",
+        filePath: "src/old.ts",
+      },
+      {
+        timestamp: "2026-12-16T10:00:20.000Z",
+        event: "stop",
+        conversationId: "earlier",
+      },
+      {
+        timestamp: "2026-12-16T10:00:45.000Z",
+        event: "mcp",
+        conversationId: "unknown",
+        toolName: "build_context_bundle",
+        fileCount: 6,
+        tokenEstimate: 900,
+        files: ["src/item.ts"],
+      },
+      {
+        timestamp: "2026-12-16T10:00:46.000Z",
+        event: "mcp",
+        toolName: "get_dto",
+      },
+      {
+        timestamp: "2026-12-16T10:00:47.000Z",
+        event: "mcp",
+        toolName: "get_provider",
+      },
+      {
+        timestamp: "2026-12-16T10:00:48.000Z",
+        event: "mcp",
+        toolName: "get_route",
+      },
+      {
+        timestamp: "2026-12-16T10:00:50.000Z",
+        event: "postToolUse",
+        conversationId: "14be3a28",
+        toolName: "Read",
+        filePath: "src/item.ts",
+      },
+      ...reads,
+      {
+        timestamp: "2026-12-16T10:02:00.000Z",
+        event: "stop",
+        conversationId: "14be3a28",
+      },
+    ];
+
+    const prepared = prepareUsageRecords(records);
+    const serverEvents = prepared.filter((record) => record.event === "mcp");
+    expect(serverEvents.every((record) => record.conversationId === "14be3a28")).toBe(true);
+    expect(prepared.some((record) => (record.conversationId || "unknown") === "unknown")).toBe(
+      false,
+    );
+
+    const summary = summarize(records);
+    const conv = summary.byConversation.get("14be3a28");
+    expect(summary.byConversation.has("unknown")).toBe(false);
+    expect(conv?.bundleUsed).toBe(true);
+    expect(conv?.bundleFileCount).toBe(6);
+    expect(conv?.bundleTokenEstimate).toBe(900);
+    expect(conv?.bundleFiles.has("src/item.ts")).toBe(true);
+    expect(conv?.readsInBundle).toBeGreaterThan(0);
+    expect(formatConversationDetail(conv!)).toContain("Bundle: YES (6 files, ~900tok)");
+    expect(formatConversationDetail(conv!)).toContain("Reads:");
+    expect(
+      summary.warnings.some(
+        (warning) => warning.includes("14be3a28") && warning.includes("did NOT use"),
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps one count when an untagged server event matches a hook", () => {
+    const summary = summarize([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "postToolUse",
+        conversationId: "other",
+        toolName: "Read",
+        filePath: "src/other.ts",
+      },
+      {
+        timestamp: "2026-12-16T10:00:30.000Z",
+        event: "beforeMCPExecution",
+        conversationId: "14be3a28",
+        toolName: "build_context_bundle",
+      },
+      {
+        timestamp: "2026-12-16T10:00:30.200Z",
+        event: "afterMCPExecution",
+        conversationId: "14be3a28",
+        toolName: "build_context_bundle",
+      },
+      {
+        timestamp: "2026-12-16T10:00:30.400Z",
+        event: "postToolUse",
+        conversationId: "14be3a28",
+        toolName: "MCP:build_context_bundle",
+      },
+      {
+        timestamp: "2026-12-16T10:00:30.600Z",
+        event: "mcp",
+        toolName: "build_context_bundle",
+        fileCount: 3,
+        tokenEstimate: 400,
+        files: ["src/item.ts"],
+      },
+      {
+        timestamp: "2026-12-16T10:00:40.000Z",
+        event: "postToolUse",
+        conversationId: "14be3a28",
+        toolName: "Read",
+        filePath: "src/item.ts",
+      },
+    ]);
+    const conv = summary.byConversation.get("14be3a28");
+    expect(conv?.toolBreakdown["build_context_bundle"]).toBe(1);
+    expect(conv?.toolBreakdown["MCP:build_context_bundle"]).toBeUndefined();
+    expect(conv?.bundleFileCount).toBe(3);
+    expect(conv?.bundleTokenEstimate).toBe(400);
+    expect(summary.byConversation.get("other")?.bundleUsed).toBe(false);
+    expect(summary.totalToolCalls).toBe(3);
+  });
+
+  it("leaves a server event unknown when no conversation is close", () => {
+    const summary = summarize([
+      {
+        timestamp: "2026-12-16T10:00:00.000Z",
+        event: "postToolUse",
+        conversationId: "c1",
+        toolName: "Read",
+        filePath: "src/item.ts",
+      },
+      {
+        timestamp: "2026-12-16T10:00:10.000Z",
+        event: "stop",
+        conversationId: "c1",
+      },
+      {
+        timestamp: "2026-12-16T10:05:00.000Z",
+        event: "mcp",
+        toolName: "build_context_bundle",
+        fileCount: 1,
+        tokenEstimate: 10,
+        files: ["src/item.ts"],
+      },
+    ]);
+    expect(summary.byConversation.get("unknown")?.bundleUsed).toBe(true);
+    expect(summary.byConversation.get("c1")?.bundleUsed).toBeFalsy();
+  });
 });
