@@ -206,11 +206,9 @@ Après **toute** modification de fichiers, exécuter à la racine **avant de con
 
 1. `npm run format` — Prettier sur tout le repo.
 2. `npm run typecheck` — compilation TypeScript de tous les workspaces.
-3. `npm run test` — tests unitaires de tous les workspaces.
-4. `npm run test:e2e` — tests Playwright (`apps/frontend/tests/e2e/`).
 
-La CI exécute ces mêmes checks (format des fichiers changés, lint, typecheck, unitaires, e2e) et bloquera le merge.
+La CI lance aussi le lint, les tests unitaires et les e2e, et bloquera le merge. Ne pas lancer `npm run test` ni `npm run test:e2e` en entier à la fin de chaque développement.
 
 ## Vérifications avant commit (obligatoires)
 
-Un hook **husky + lint-staged** pré-commit est configuré et formate/lint automatiquement les fichiers stagés. En complément, **avant chaque push**, relancer la même suite si le travail a encore changé.
+Un hook **husky + lint-staged** pré-commit est configuré et formate/lint automatiquement les fichiers stagés. En complément, **avant chaque push**, relancer le format et le typecheck si le travail a encore changé.
