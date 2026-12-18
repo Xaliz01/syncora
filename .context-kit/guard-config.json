@@ -1,0 +1,78 @@
+{
+  "enabled": true,
+  "repeatedToolCalls": {
+    "enabled": true,
+    "windowSize": 8,
+    "warnAfter": 3,
+    "blockAfter": 5,
+    "ignoreTools": [
+      "Read",
+      "read_file",
+      "Grep",
+      "grep",
+      "Glob",
+      "glob",
+      "list_dir",
+      "list_directory",
+      "codebase_search",
+      "file_search",
+      "search_files",
+      "AwaitShell",
+      "GetDynamicTools"
+    ],
+    "ignoreToolPatterns": [
+      "^await",
+      "^poll",
+      "^sleep",
+      "^wait",
+      "^read",
+      "^list",
+      "^search",
+      "^find",
+      "^get_",
+      "^check_",
+      "^view_",
+      "^show_"
+    ]
+  },
+  "repeatedShellFailures": {
+    "enabled": true,
+    "warnAfter": 3,
+    "blockAfter": 6
+  },
+  "contextGrowth": {
+    "enabled": true,
+    "warnAtPercent": 75,
+    "blockAtPercent": 92,
+    "maxCompactions": 4
+  },
+  "largeToolOutput": {
+    "enabled": true,
+    "warnAtChars": 50000,
+    "blockAtChars": 200000
+  },
+  "sessionBudget": {
+    "enabled": true,
+    "warnAtToolCalls": 120,
+    "blockAtToolCalls": 250
+  },
+  "explorationBudget": {
+    "enabled": true,
+    "warnAtReads": 30,
+    "warnRepeatedFileReads": 3,
+    "blockRepeatedFileReads": null,
+    "warnAtGreps": 10
+  },
+  "terminalPolling": {
+    "warnAfter": 10,
+    "blockAfter": 15
+  },
+  "bundleFirst": {
+    "enabled": true,
+    "markerMaxAgeMs": 7200000
+  },
+  "bundle": {
+    "maxFiles": 8,
+    "tokenBudget": 4000
+  }
+}

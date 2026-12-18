@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [{ "command": "npx -y @planwise/context-kit guard" }],
+    "postToolUse": [
+      { "command": "npx -y @planwise/context-kit guard" },
+      { "command": "npx -y @planwise/context-kit token-hook" }
+    ],
+    "postToolUseFailure": [{ "command": "npx -y @planwise/context-kit guard" }],
+    "afterShellExecution": [{ "command": "npx -y @planwise/context-kit guard" }],
+    "beforeMCPExecution": [
+      { "command": "npx -y @planwise/context-kit guard" },
+      { "command": "npx -y @planwise/context-kit token-hook" }
+    ],
+    "afterMCPExecution": [
+      { "command": "npx -y @planwise/context-kit guard" },
+      { "command": "npx -y @planwise/context-kit token-hook" }
+    ],
+    "preCompact": [
+      { "command": "npx -y @planwise/context-kit guard" },
+      { "command": "npx -y @planwise/context-kit token-hook" }
+    ],
+    "stop": [
+      { "command": "npx -y @planwise/context-kit guard" },
+      { "command": "npx -y @planwise/context-kit token-hook" }
+    ]
+  }
+}

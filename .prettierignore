@@ -10,3 +10,4 @@ uploads
 **/uploads
 package-lock.json
 **/*.min.js
+.context-kit
