@@ -1,0 +1,36 @@
+---
+description: Formulaires, routes et textes de l’app Planwise
+globs: apps/frontend/**
+alwaysApply: false
+---
+
+# Frontend
+
+Référence : `apps/frontend/components/ui/FormDialog.tsx`, `FormSidePanel.tsx`, classes `formField*ClassName`. Détail design : `planwise.ui.config.yml` § `forms`.
+
+## Shell
+
+| Contexte | Composant | Actions |
+| --- | --- | --- |
+| Création / édition pleine page | `FormPage` | Footer : Annuler + primaire en bas à droite |
+| Modal | `FormDialog` | Idem |
+| Création depuis un picker | `FormSidePanel` | Idem |
+
+Réutiliser `FormDialogCancelButton` / `FormDialogPrimaryButton`. Fil d’Ariane : `PageBreadcrumb` vers la liste ou la fiche. Pas de layout custom (bouton pleine largeur sous la première colonne, actions sans barre).
+
+Hors shell (ex. `/register`) : footer pleine largeur, primaire à droite (`justify-end`), séparé du corps (`border-t`). Une sélection SIRET met à jour le nom et l’adresse à chaque `onSelect`.
+
+## Routes
+
+- Création : `…/new`. Édition : `…/[id]/edit`.
+- Fiche : lecture + lien « Modifier ». Pas d’édition inline des champs principaux.
+- Liste : « Nouveau… » vers `/new`.
+
+## Textes visibles
+
+Le texte dit à l’utilisateur métier ce qu’il doit faire ou savoir. Pas de détail d’implémentation (localhost, feature flag, nom de variable, chemin de code). Ces nuances restent dans le code ou `docs/`.
+
+```text
+❌ Sur mobile uniquement (sauf en local pour les tests).
+✅ Disponibles sur mobile. Sur Ma journée, dites « Planwise » ou utilisez le micro.
+```

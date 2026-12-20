@@ -39,3 +39,6 @@ playwright-report/
 
 # Documents upload
 uploads/
+
+.tokenprof/
+.cursor/hooks.json

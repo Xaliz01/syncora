@@ -1,22 +1,21 @@
 ---
-description: Format et typecheck après chaque développement
+description: Format silencieux des fichiers touchés, puis typecheck court
 alwaysApply: true
 ---
 
 # Vérifications après chaque développement
 
-Après **toute** modification de fichiers (code, tests, docs, specs), exécuter **à la racine** ces commandes **avant de déclarer le travail terminé**. Ne pas attendre le commit, le push, ou husky.
+Avant de déclarer le travail terminé, depuis la racine. Ne pas attendre le commit : husky ne remplace pas ce passage.
 
 ```bash
-npm run format
-npm run typecheck
+npx prettier --write --log-level silent <fichiers modifiés>
+set -o pipefail
+npm run typecheck 2>&1 | tail -40
 ```
 
-| Commande | Rôle |
-|---|---|
-| `npm run format` | Prettier sur tout le repo (`format:check:changed` en CI) |
-| `npm run typecheck` | `tsc` de tous les workspaces (après `build:shared`) |
-
-Corriger tout échec avant de s’arrêter. Un `import type` ne peut pas servir de valeur runtime (constante, fonction).
-
-Les tests unitaires et les e2e restent sur la CI. Ne pas les lancer en entier à la fin de chaque développement.
+- Interdit : `npm run format`, seul ou suivi de `&& npm run typecheck`. La commande réécrit tout le repo et affiche un chemin par fichier (souvent plus de 70 ko), texte relu à chaque tour suivant. Prettier ne reçoit que les fichiers touchés parmi `ts`, `tsx`, `json`, `md`, `yml`, `yaml`.
+- `set -o pipefail` garde le code de sortie de `tsc`. `tail` limite ce qui entre dans le contexte. Corriger tout échec avant de s’arrêter.
+- Sans fichier `.ts` ou `.tsx` modifié, ne pas lancer le typecheck.
+- Un `import type` ne peut pas servir de valeur runtime (constante, fonction).
+- Les tests unitaires et les e2e restent sur la CI. Ne pas lancer `npm run test` ni `npm run test:e2e` en entier.
+- Husky formate les fichiers stagés au commit. Avant un push, relancer ces commandes si le travail a encore changé.

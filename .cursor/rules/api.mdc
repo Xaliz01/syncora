@@ -1,0 +1,33 @@
+---
+description: Architecture API Planwise (ports, mappers, migrations, processus)
+globs: services/api/**
+alwaysApply: false
+---
+
+# API
+
+`services/api` est un monolithe modulaire. Trois processus (`PLANWISE_PROCESS`) : `all` (HTTP + crons), `api` (HTTP seul), `worker` (port 3020, health seul), `notifications` (port 3010, health seul). Pas de microservice HTTP interne.
+
+## Un model, un service
+
+- Chaque model Mongoose a son service dans `domain/`, qui étend un port (`domain/ports/*.service.port.ts`).
+- Le controller injecte le port, pas la classe concrète.
+- Le module lie `{ provide: AbstractXxxService, useClass: XxxService }`.
+- Les domaines s’appellent par injection de port. `HttpService` reste réservé aux API externes (Pappers, SIRET, BAN, S3). Ne pas réintroduire `SERVICE_URLS` ni `OrganizationScopedHttpClient`.
+
+## Mappers et helpers
+
+- `to*Response` / `to*Summary` sont des fonctions pures exportées dans `domain/mappers/*.mapper.ts` : `(doc) => response`, sans `this`.
+- Utilitaires partagés dans `domain/utils.ts`. Validation dans `domain/utils/validation.utils.ts`.
+
+## Migrations Mongo
+
+Toute évolution de schéma, d’index ou de données passe par migrate-mongo, dans `services/api/migrations/<base>/`. Pas de drop/create d’index dans `main.ts`, `OnModuleInit`, ou un script hors changelog.
+
+- Fichier `YYYYMMDDHHMMSS-description-kebab.js`, CommonJS (`up` / `down`).
+- `createMigrateMongoConfig` et `runPendingMigrations` (`@planwise/shared/nest`). Échec → le process ne démarre pas.
+- `down` cohérent. `dropIndex` ignore `IndexNotFound` (code 27).
+
+## Crons
+
+Un nouveau `@Cron` suit `cron-monitoring.mdc` : entrée dans `PLATFORM_CRON_JOBS`, run via `CronRunRecorder`, skip distinct d’une erreur. Pas de page UI en plus de `/platform/crons`.

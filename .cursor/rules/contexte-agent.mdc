@@ -1,0 +1,12 @@
+---
+description: Garder le contexte agent court (lectures, shell, un seul agent)
+alwaysApply: true
+---
+
+# Contexte agent
+
+Chaque résultat d’outil reste dans la conversation et est relu à chaque tour suivant.
+
+- Un agent par tâche. Ne pas en lancer un second sur les mêmes fichiers, sauf demande explicite de plusieurs tentatives.
+- Une recherche ciblée, puis un seul `Read` par fichier. S’il est long, un seul `offset` / `limit` qui couvre d’un coup les fonctions à modifier. Pas de second `Read` pour continuer l’édition, ni pour contrôler un `StrReplace` ou un `Write`.
+- Shell : sortie filtrée (`--log-level silent`, `| tail`). Pas de `source ~/.zshrc`, pas de dump `nvm`. `git diff --stat` pour vérifier ; le diff complet seulement sur un fichier nommé.

@@ -1,214 +1,47 @@
 ---
-description: Contexte Planwise (produit, tech, UI) et exigences de tests
+description: Invariants Planwise (tests, tenant, cycle de vie, pagination)
 alwaysApply: true
 ---
 
-# Planwise — consignes de développement
+# Planwise — invariants
 
-Avant toute feature, lire (ou se réaligner sur) :
+L’architecture API, l’UI et le format vivent dans les règles `api`, `frontend`, `cron-monitoring` et `format-after-dev`. Elles s’attachent quand un fichier correspondant est lu.
 
-- `planwise.vision.md` — cible (artisans / TPE), vision, roadmap par phases
-- `planwise.product.config.yml` — métier, entités, auth/permissions
-- `planwise.tech.config.yml` — stack (Nest hexagonal, Mongo, `@planwise/shared`, CI)
-- `planwise.ui.config.yml` — design (slate + brand violet) **et conventions formulaires / pages**
-- `docs/assistant/ROADMAP.md` — **si la demande touche l’IA / l’assistant / un copilote métier** : une tranche = un change OpenSpec (`/opsx-propose` avec le nom de change de la tranche)
+Lire `planwise.vision.md`, `planwise.product.config.yml`, `planwise.tech.config.yml` ou `planwise.ui.config.yml` seulement si la tâche change le périmètre produit, les permissions, ou une convention absente de ces règles. Une tranche assistant suit `docs/assistant/ROADMAP.md` (`/opsx-propose`).
 
+## Tests
 
-## Tests obligatoires
-
-- **Backend** : tout code métier / HTTP ajouté ou modifié doit avoir des **tests unitaires** (Jest, `*.spec.ts` à côté du code ou dans `__tests__/`). Pas de PR sans tests pour la logique introduite.
-- **Frontend** : tout **nouveau parcours utilisateur** doit avoir au moins un **test E2E Playwright** dans `apps/frontend/tests/e2e/`.
-
-## E2E — philosophie
-
-- Tester le **parcours** (navigation, garde auth, soumission, résultat attendu), pas les détails d'UI.
-- Éviter : attributs HTML (`required`, `type`), branding texte dupliqué, un test par route identique, métadonnées (`lang`, titre).
-- Préférer : `getByRole` / labels, boucles sur routes protégées, un scénario qui enchaîne plusieurs écrans.
-- Fichier de référence : `apps/frontend/tests/e2e/journeys.spec.ts`.
+- Backend : tout code métier ou HTTP ajouté a un test Jest (`*.spec.ts` à côté du code ou dans `__tests__/`).
+- Nouveau parcours utilisateur : un test E2E Playwright dans `apps/frontend/tests/e2e/`. Le parcours (navigation, garde, soumission, résultat), via `getByRole` et les libellés. Pas les attributs HTML, le branding dupliqué, ni `lang` / le titre. Référence : `journeys.spec.ts`.
 
 ## Permissions
 
-- Chaque **nouvelle entité ou action métier** doit définir ses codes dans `packages/shared/src/permissions.ts` (`ASSIGNABLE_PERMISSION_CODES`), les libellés dans `apps/frontend/lib/permissions-catalog.ts`, et les appliquer côté **API** (`@RequirePermissions` / `@RequireAnyPermissions` + garde `RequirePermissionGuard`) et **frontend** (`hasPermission`, `PermissionGate`, boutons masqués).
-- Vérifier que les routes API et les parcours UI ne restent pas accessibles sans le droit associé (y compris pour les membres non admin).
+Nouvelle entité ou action : code dans `packages/shared/src/permissions.ts` (`ASSIGNABLE_PERMISSION_CODES`), libellé dans `apps/frontend/lib/permissions-catalog.ts`, garde API (`@RequirePermissions` / `@RequireAnyPermissions`) et UI (`hasPermission`, `PermissionGate`). La route et l’écran restent fermés sans le droit, y compris pour un membre non admin.
 
-## Assistant IA in-app — enrichir à chaque feature
+## Isolation
 
-Pour **tout nouveau développement** qui touche l’UX métier (écran, menu, parcours, permission, glossaire), évaluer et mettre à jour la connaissance de l’assistant **dans la même PR** si un utilisateur pourrait poser une question dessus.
+Toute ressource persistée est filtrée par `organizationId` (`organizationScopeFilter`, `parseOrganizationIdQuery`, `parseOrganizationIdBody` depuis `@planwise/shared`). Vérifier en sortie avec `assertOrganizationScopedListNest` / `assertOrganizationScopedResourceNest`. L’id vient de `AuthUser`.
 
-### Checklist (selon le besoin)
+## Cycle de vie
 
-1. **`docs/product/`** — source de vérité rédigée : `routes.md` (label, href, permission), `glossary.md`, et/ou un parcours dans `journeys/*.md`.
-2. **`packages/shared/src/assistant.ts`** — `ASSISTANT_ROUTE_CATALOG` si nouvelle route proposable (whitelist + permissions).
-3. **`services/api/.../product-docs.loader.ts`** — chunks embarqués `PRODUCT_DOC_CHUNKS` (Docker n’a pas `docs/` au runtime) : **aligner le texte** sur les docs product, pas seulement un résumé trop court.
-4. **Offline** — `offline-reply.ts` / FAQ si la question doit marcher sans clé LLM.
-5. **Tests** — retrieval / filtre suggestions si nouveau comportement.
-
-Références : `docs/assistant/MVP.md`, `docs/assistant/ROADMAP.md` (tranches OpenSpec), `docs/product/README.md`, prompt `assistant.prompt.ts`.  
-L’assistant **guide** (explique + liens) ; il ne lit pas les données org et n’écrit pas en base. Crisp = support humain. Ne documenter une tranche IA dans `docs/product/` qu’**après** livraison.
-
-## Isolation organisation (multi-tenant)
-
-- Toute ressource métier persistée doit être filtrée par `organizationId` : utiliser `organizationScopeFilter()` / `parseOrganizationIdQuery()` / `parseOrganizationIdBody()` depuis `@planwise/shared`.
-- Requêtes Mongo avec `organizationScopeFilter`, et `assertOrganizationScopedListNest` / `assertOrganizationScopedResourceNest` en sortie de service (défense en profondeur).
-- L’`organizationId` vient de `AuthUser`, pas d’un client HTTP interne.
-
-## Suppressions / cycle de vie des données
-
-Un objet « supprimé » est souvent encore référencé ailleurs. Règle : **retirer de la vie active, pas effacer l’histoire** (sauf jetable).
+Retirer de la vie active, garder l’histoire (sauf jetable).
 
 | Type | Exemples | Action |
 | --- | --- | --- |
-| Référentiel métier | client, dossier, article, user, devis, membership, équipe, agence, emplacement stock, contrat maintenance | **Soft-delete** (`deletedAt`) ; listes via `activeDocumentFilter` |
-| Trace / ledger | sync facture, audit impersonation, historique, `cron_runs` | **Ne pas supprimer** ; jobs : skip + marquage (ex. `caseMissingAt`, `detachedAt`) si cible absente / détachée |
-| Jetable | démo `isTestData`, provider `demo`, sessions, tokens OAuth | **Hard-delete** OK (purge essai / nettoyage technique) |
+| Référentiel | client, dossier, article, user, devis, membership, équipe, agence, stock, contrat | Soft-delete (`deletedAt`) ; listes via `activeDocumentFilter` |
+| Trace | sync facture, audit, historique, `cron_runs` | Ne pas supprimer ; skip + marquage si la cible manque |
+| Jetable | démo `isTestData`, provider `demo`, sessions, tokens OAuth | Hard-delete possible |
 
-- UI « Supprimer » = soft-delete : disparaît des listes, l’id reste pour les liens existants.
-- Lecteurs / crons : tolérer l’absence (libellé dégradé, skip) — **pas** de cascade destructive sur les traces.
-- RGPD / anonymisation : procédure dédiée (souvent soft + scrub), pas un delete opportuniste dans un job métier.
+L’UI « Supprimer » est un soft-delete. Les lecteurs tolèrent l’absence. L’anonymisation RGPD est une procédure dédiée.
 
-## Migrations Mongo (migrate-mongo) — obligatoire
+## Pagination
 
-Toute **évolution de schéma / index / données** Mongo passe par [migrate-mongo](https://github.com/seppevs/migrate-mongo), dans `services/api/migrations/<base>/`. Le boot API et worker applique chaque changelog. **Interdit** : drop/create d’index ou migration ad hoc dans `main.ts`, `OnModuleInit`, ou un helper one-shot hors changelog.
+`limit` / `offset` + `total` (`packages/shared/src/pagination.ts`). Défaut 50, max 200 (`MAX_PAGE_LIMIT`), 500 pour un calendrier (`MAX_PAGE_LIMIT_WIDE`). Réponse `{ items, total }`. UI : `ListPagination`, remettre `offset` à 0 quand les filtres changent. Les exports parcourent les pages (`fetchAllPaginated`). Pas de cursor ni de `page` sans besoin explicite.
 
-### Mécanisme partagé (`@planwise/shared/nest`)
+## Feature visible
 
-- `createMigrateMongoConfig({ defaultUri })` — config commune pour `migrate-mongo-config.js` (URI = `MONGODB_URI` ou défaut du service).
-- `runPendingMigrations({ startDir: __dirname })` — applique les migrations pending via le CLI avant le boot Nest.
-- Échec d’une migration → **refuser de démarrer** (`process.exit(1)`).
-
-### Setup
-
-1. Dépendances déjà présentes sur l’API : `migrate-mongo`, `dotenv`.
-2. `services/api/migrate-mongo-config.js` lit `MIGRATE_DATABASE` et `MONGODB_URI`.
-3. Fichiers `migrations/<base>/*.js` (CommonJS, `module.exports = { async up(db) {}, async down(db) {} }`).
-4. Le boot (`runDatabaseMigrations`) lance `migrate-mongo up` pour chaque base, avec verrou, **avant** `NestFactory.create`. Échec → `process.exit(1)`.
-5. Changelog : collection Mongo `changelog` dans la base concernée.
-
-### Règles d’écriture
-
-- Nom de fichier horodaté : `YYYYMMDDHHMMSS-description-kebab.js`.
-- Idempotence quand c’est raisonnable (ex. `dropIndex` : ignorer `IndexNotFound` / code 27).
-- Prévoir un `down` cohérent quand c’est possible.
-- Références : `services/api/migrations/`, `packages/shared/src/migrate-mongo.ts`, `deploy/README.md` § Migrations Mongo.
-
-## Crons — suivi backoffice obligatoire
-
-Tout **nouveau job cron** (Nest `@Cron` / scheduler) doit être instrumenté comme les jobs existants :
-
-1. **Catalogue** : ajouter la définition dans `packages/shared/src/cron-run.ts` (`PlatformCronJobKey` + `PLATFORM_CRON_JOBS`) — label, service, schedule, description.
-2. **Persistance** : enregistrer chaque run via le `CronRunRecorder` du service (`start` → `finish` avec `status` ok/error/skipped, `stats` processed/succeeded/failed/skipped, `errorMessage` si échec).
-3. **Schéma** : collection `cron_runs` + TTL (~90j) déjà en place dans le service concerné (réutiliser le pattern existant).
-4. **API / UI** : le backoffice `/platform/crons` lit le catalogue + l'historique — pas de page dédiée supplémentaire si le catalogue est à jour.
-5. **Sémantique** : distinguer erreurs métier réelles vs skips attendus (ex. provider non connecté) pour ne pas polluer le statut du run.
-
-Références : `invoice-sync.scheduler.ts`, `intervention-reminders` (notifications), `trial-test-data-cleanup.scheduler.ts`.
-
-## Pagination (listes)
-
-Contrat unique : **`limit` / `offset` + `total`** (`packages/shared/src/pagination.ts`).
-
-- Défaut **50**, max **200** (`MAX_PAGE_LIMIT`) ; plages de dates / calendrier : **500** (`MAX_PAGE_LIMIT_WIDE`).
-- Réponse typée : `{ items|cases|customers|…, total }` — pas de tableau nu pour les listes volumétriques.
-- UI : composant `ListPagination` (`list-page.tsx`) ; reset `offset` quand les filtres changent.
-- Exports / stats : parcourir toutes les pages (`fetchAllPaginated`), ne pas charger une liste illimitée d'un coup.
-- Ne pas inventer de cursor/`page` sans besoin explicite.
-
-## Architecture — monolithe modulaire
-
-Le backend vit dans `services/api`. Trois processus partagent ce code (`PLANWISE_PROCESS`) :
-
-- `all` (défaut local) : HTTP + tous les crons
-- `api` : HTTP, sans crons
-- `worker` : visites de maintenance et purge d’essai (port 3020, health seul)
-- `notifications` : rappels d’intervention et de visite (port 3010, health seul)
-
-Les domaines restent hexagonaux. Ne pas recréer de microservice HTTP interne.
-
-### Découpage par responsabilité (1 model = 1 service)
-
-- Chaque **model Mongoose** doit avoir son propre **service dédié** dans `domain/`. Ne pas regrouper plusieurs models dans un seul service.
-- Chaque service doit étendre un **port abstrait** (`domain/ports/*.service.port.ts`) — classe abstraite définissant le contrat public.
-- Le **controller** injecte les ports abstraits (pas les implémentations concrètes).
-- Le **module** lie chaque port abstrait à son implémentation : `{ provide: AbstractXxxService, useClass: XxxService }`.
-
-Exemples de référence dans `services/api` :
-- cases : `CasesService`, `InterventionsService`, `QuotesService`, `CommentsService`, `CaseHistoryService`, `CaseTemplatesService`, `DashboardService`
-- stock : `ArticleStockService`, `PrestationService`, `StockLocationService`
-- users : `UsersService`, `UserSessionsService`, `UserPreferencesService`, `ProspectOutreachService`, `ImpersonationAuditService`
-
-### Mappers (fonctions pures)
-
-- Les méthodes de mapping (`to*Response`, `to*Summary`) doivent être des **fonctions exportées** dans `domain/mappers/*.mapper.ts`, pas des méthodes privées de service.
-- Un mapper par entité : `case.mapper.ts`, `intervention.mapper.ts`, `quote.mapper.ts`, etc.
-- Les mappers sont des **fonctions pures** (pas de `this`, pas de dépendance injectable) : `(doc: XxxDocument) => XxxResponse`.
-- Les services importent et appellent ces fonctions au lieu de `this.toXxxResponse()`.
-
-### Helpers partagés
-
-- Les utilitaires réutilisables entre domaines de `services/api` vont dans `domain/utils.ts` (ex. `isDuplicateKeyError`).
-- Les utilitaires de validation dans `domain/utils/validation.utils.ts` si nécessaire.
-
-## Appels entre domaines
-
-- Les domaines s’appellent par **injection de port**, pas par HTTP interne.
-- `HttpService` reste réservé aux API externes (Pappers, SIRET, géocodage BAN, S3 distant).
-- Ne pas réintroduire `SERVICE_URLS` ni `OrganizationScopedHttpClient` pour un domaine Planwise.
-- Chaque controller HTTP dépend d’un **port abstrait** dans `domain/ports/`.
+Écran, menu, permission ou glossaire : mettre à jour `docs/product/` (`routes.md`, `glossary.md`, `journeys/`), `ASSISTANT_ROUTE_CATALOG` si une route est proposable, les chunks `PRODUCT_DOC_CHUNKS`, et la FAQ offline si la question doit marcher sans LLM. L’assistant guide ; il ne lit pas les données org et n’écrit pas en base. Une tranche assistant n’entre dans `docs/product/` qu’une fois livrée.
 
 ## Qualité
 
-- Respecter l'architecture existante ; pas de refactor hors scope.
-- Contrats typés via `@planwise/shared` quand le front et le back partagent un modèle.
-
-## Frontend — formulaires et pages (harmonisation)
-
-Référence code : `apps/frontend/components/ui/FormDialog.tsx` (`FormPage`, `FormDialog`, boutons), `FormSidePanel.tsx`, tokens `formField*ClassName`. Détail design : `planwise.ui.config.yml` § `forms`.
-
-### Choix de shell
-
-| Contexte | Composant | Actions |
-| --- | --- | --- |
-| Création / édition pleine page | `FormPage` | `footer` obligatoire : Annuler + primaire **en bas à droite** |
-| Modal (confirm, petit formulaire) | `FormDialog` | idem `footer` bas droite |
-| Création à la volée (picker → nouveau client / donneur d’ordre) | `FormSidePanel` | idem `footer` bas droite |
-
-- Ne pas inventer un layout custom (bouton pleine largeur sous la 1ʳᵉ colonne, actions collées au bas du body sans barre, etc.).
-- Réutiliser `FormDialogCancelButton` / `FormDialogPrimaryButton` et les classes `formFieldLabelClassName` / `formFieldInputClassName` / `formFieldHintClassName`.
-- Fil d’Ariane : `PageBreadcrumb` (ou `breadcrumb` de `FormPage`) vers la liste ou la fiche.
-
-### Routes
-
-- **Création** : `…/new` + page `*CreatePage` / `*FormPage`.
-- **Édition** : `…/[id]/edit` + page `*EditPage` (ou form page partagée create/edit).
-- **Fiche détail** : lecture + lien « Modifier » vers `/edit` — pas d’édition inline des champs principaux de l’entité sur la fiche.
-- Listes : CTA « Nouveau… » → `/new` ; ligne / menu → fiche ou `/edit` selon le parcours.
-
-### Formulaires hors shell app (ex. `/register`)
-
-Même convention d’actions : barre footer pleine largeur, primaire **à droite** (`justify-end`), séparée du corps (border-t). Pour une sélection SIRET : mettre à jour nom **et** adresse à chaque `onSelect` (comme les fiches client).
-
-## Messages in-app — orientés utilisateur
-
-Les textes visibles dans l’app (libellés, aides sous un champ, toasts, empty states, tooltips, confirmations) s’adressent **à l’utilisateur métier**, pas à un développeur.
-
-- Écrire ce que l’utilisateur doit **faire** ou **savoir** pour utiliser la fonctionnalité.
-- **Ne pas** exposer détails d’implémentation, exceptions de dev (`localhost`, « pour les tests », feature flags internes, noms de variables d’env, chemins de code).
-- Les nuances techniques (ex. exception locale en dev) restent dans le **code**, les **commentaires**, ou la **doc interne** (`docs/`, README) — pas dans l’UI.
-
-```text
-❌ Sur mobile uniquement (sauf en local pour les tests).
-✅ Disponibles sur mobile. Sur Ma journée, dites « Planwise » ou utilisez le micro.
-```
-
-## Vérifications après chaque développement (obligatoires)
-
-Après **toute** modification de fichiers, exécuter à la racine **avant de considérer le travail terminé** — pas seulement avant un commit ou un push :
-
-1. `npm run format` — Prettier sur tout le repo.
-2. `npm run typecheck` — compilation TypeScript de tous les workspaces.
-
-La CI lance aussi le lint, les tests unitaires et les e2e, et bloquera le merge. Ne pas lancer `npm run test` ni `npm run test:e2e` en entier à la fin de chaque développement.
-
-## Vérifications avant commit (obligatoires)
-
-Un hook **husky + lint-staged** pré-commit est configuré et formate/lint automatiquement les fichiers stagés. En complément, **avant chaque push**, relancer le format et le typecheck si le travail a encore changé.
+Pas de refactor hors scope. Contrat partagé front/back dans `@planwise/shared`.
