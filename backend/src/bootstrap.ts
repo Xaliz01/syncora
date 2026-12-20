@@ -4,10 +4,10 @@ import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import { createNestLogger } from "@planwise/shared/nest";
-import { AppModule } from "./modules/app.module";
+import { AppModule } from "./app.module";
 import { configureHttpBodyParser } from "./http-app";
 import { defaultListenPort, processServiceName, runsHttp, runsMigrations } from "./process-role";
-import { runDatabaseMigrations } from "./run-migrations";
+import { runDatabaseMigrations } from "./shared/driven/mongo/run-migrations";
 
 /** CORS : liste d’origines séparées par des virgules (app + backoffice en prod). */
 function resolveCorsOrigin(): string | string[] {
