@@ -26,7 +26,7 @@ context: |
   team_suggestion. Quotas are per org per month; user-facing copy, no token
   jargon.
 
-  Stack: Nest hexagonal modular monolith in services/api (processes api,
+  Stack: Nest hexagonal modular monolith in backend/ (processes api,
   worker, notifications), Mongo named connections, @planwise/shared,
   frontend Next. After code changes: format, typecheck,
   unit tests, Playwright e2e.

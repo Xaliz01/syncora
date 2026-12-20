@@ -1,0 +1,20 @@
+export type UserRecord = {
+  id: string;
+  organizationId?: string;
+  email: string;
+  passwordHash?: string;
+  name?: string;
+  status: "active" | "invited";
+  emailVerified: boolean;
+  emailVerificationCodeHash?: string;
+  emailVerificationExpiresAt?: Date | null;
+  emailVerificationSentAt?: Date | null;
+  passwordResetTokenHash?: string;
+  passwordResetExpiresAt?: Date | null;
+  passwordResetSentAt?: Date | null;
+  invitedByUserId?: string;
+  deletedAt?: Date | null;
+  lastLoginAt?: Date | null;
+  createdAt?: Date;
+  updatedAt?: Date;
+};

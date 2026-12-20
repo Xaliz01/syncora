@@ -1,0 +1,25 @@
+export type IntegrationSyncRecord = {
+  id: string;
+  organizationId: string;
+  provider: string;
+  caseId: string;
+  quoteId?: string;
+  invoiceKind?: string;
+  situationNumber?: number;
+  situationPercent?: number;
+  amountHt?: string;
+  externalReference: string;
+  providerCustomerId: string;
+  providerInvoiceId: string;
+  pennylaneCustomerId?: string;
+  pennylaneInvoiceId?: string;
+  draft: boolean;
+  remoteStatus?: string;
+  invoiceUrl?: string;
+  invoiceNumber?: string;
+  lastSyncedAt?: Date;
+  caseMissingAt?: Date;
+  detachedAt?: Date;
+  createdAt?: Date;
+  updatedAt?: Date;
+};

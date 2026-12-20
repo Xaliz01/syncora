@@ -5,7 +5,7 @@
   "description": "Planwise - CRM SaaS orienté opérations terrain (monorepo TypeScript).",
   "workspaces": [
     "apps/*",
-    "services/*",
+    "backend",
     "packages/*"
   ],
   "scripts": {

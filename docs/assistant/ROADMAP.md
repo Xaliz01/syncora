@@ -160,7 +160,7 @@ Le premier change livré DOIT introduire, s’ils n’existent pas encore :
 | Entitlement       | Addon `ai_copilot` + `TRIAL_INCLUDED_ADDON_CODES` ; essai débloque, quotas essai ≠ quotas addon     |
 | Audit             | Soft-trace : org, user, tranche, tokens approx., pas le prompt complet en clair en prod si évitable |
 | Permissions       | Codes `ASSIGNABLE_PERMISSION_CODES` si nouvelle action ; `PermissionGate` UI                        |
-| Isolation         | `organizationScopeFilter` / `OrganizationScopedHttpClient`                                          |
+| Isolation         | `organizationScopeFilter` / injection de ports entre modules                                        |
 
 ---
 

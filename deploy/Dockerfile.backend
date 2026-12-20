@@ -1,9 +1,9 @@
-# Image unique du monolithe Nest (api).
+# Image unique du monolithe Nest.
 # Les processus api, worker et notifications partagent cette image.
 # Le rôle est choisi au runtime via PLANWISE_PROCESS (api | worker | notifications | all).
 #
 # Build (depuis la racine du repo) :
-#   docker build -f deploy/Dockerfile.backend --build-arg SERVICE=api -t planwise-api .
+#   docker build -f deploy/Dockerfile.backend -t planwise-api .
 
 # ─────────────────────────────────────────────────────────────
 # Stage 1 : build (install complet + compilation TS)
@@ -14,17 +14,14 @@ WORKDIR /app
 # Manifests d'abord pour optimiser le cache de couche npm.
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages ./packages
-COPY services ./services
+COPY backend ./backend
 
 RUN npm ci
 
-# Le package partagé doit être compilé avant les services qui en dépendent.
+# Le package partagé doit être compilé avant le backend qui en dépend.
 RUN npm run build -w @planwise/shared
 RUN npm run build -w @planwise/telemetry
-
-ARG SERVICE
-RUN test -n "$SERVICE" || (echo "ERREUR: build-arg SERVICE manquant" && exit 1)
-RUN npm run build -w @planwise/${SERVICE}
+RUN npm run build -w @planwise/api
 
 # Supprime les dépendances de dev (nest-cli, ts-node, jest…) pour alléger l'image finale.
 RUN npm prune --omit=dev
@@ -36,14 +33,11 @@ FROM node:20-bookworm-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
-# node_modules pruné + package partagé compilé + service compilé.
+# node_modules pruné + package partagé compilé + backend compilé.
 COPY --from=builder /app/package.json /app/package-lock.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/packages ./packages
-
-ARG SERVICE
-ENV SERVICE=${SERVICE}
-COPY --from=builder /app/services/${SERVICE} ./services/${SERVICE}
+COPY --from=builder /app/backend ./backend
 
 # Version applicative (injectée au build par la CD via --build-arg).
 ARG APP_VERSION=dev
@@ -57,5 +51,5 @@ RUN mkdir -p /data/uploads && chown -R node:node /data
 # Exécution sous un utilisateur non-root.
 USER node
 
-WORKDIR /app/services/${SERVICE}
-CMD ["sh", "-c", "node dist/services/${SERVICE}/src/main.js"]
+WORKDIR /app/backend
+CMD ["node", "dist/main.js"]
