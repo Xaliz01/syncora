@@ -49,7 +49,7 @@ jobs:
           - packages/shared
           - packages/telemetry
           - apps/frontend
-          - services/api
+          - backend
     steps:
       - uses: actions/checkout@v4
       - name: Use Node.js

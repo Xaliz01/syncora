@@ -1,0 +1,16 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src",
+    "module": "CommonJS",
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true,
+    "paths": {
+      "@planwise/shared": ["../packages/shared/dist"],
+      "@planwise/shared/nest": ["../packages/shared/dist/nest"]
+    }
+  },
+  "include": ["src"],
+  "exclude": ["dist", "node_modules", "test"]
+}

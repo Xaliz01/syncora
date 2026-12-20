@@ -23,8 +23,8 @@ WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages ./packages
 COPY apps ./apps
-# Les manifests des services sont requis par npm (workspaces déclarés dans le lockfile).
-COPY services ./services
+# Le manifeste du backend est requis par npm (workspace déclaré dans le lockfile).
+COPY backend ./backend
 
 RUN npm ci
 RUN npm run build -w @planwise/shared
