@@ -1,13 +1,14 @@
-import { MongooseModule } from "@nestjs/mongoose";
 import { MODULE_METADATA } from "@nestjs/common/constants";
-import { NotificationsDomainModule } from "../notifications.module";
+import { NotificationsModule } from "../notifications.module";
+import { AbstractNotificationPreferencesRepository } from "../ports/driven/notification-preferences.repository.port";
+import { AbstractNotificationRepository } from "../ports/driven/notification.repository.port";
+import { AbstractSentReminderRepository } from "../ports/driven/sent-reminder.repository.port";
 
-describe("NotificationsDomainModule", () => {
-  it("exports the notification models used by the reminder schedulers", () => {
-    const exported = Reflect.getMetadata(
-      MODULE_METADATA.EXPORTS,
-      NotificationsDomainModule,
-    ) as unknown[];
-    expect(exported).toContain(MongooseModule);
+describe("NotificationsModule", () => {
+  it("exports the notification repositories used by the reminder schedulers", () => {
+    const exported = Reflect.getMetadata(MODULE_METADATA.EXPORTS, NotificationsModule) as unknown[];
+    expect(exported).toContain(AbstractNotificationPreferencesRepository);
+    expect(exported).toContain(AbstractNotificationRepository);
+    expect(exported).toContain(AbstractSentReminderRepository);
   });
 });

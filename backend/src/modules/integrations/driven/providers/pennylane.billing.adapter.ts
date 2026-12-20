@@ -4,9 +4,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
 import { HttpService } from "@nestjs/axios";
-import { Model } from "mongoose";
 import { firstValueFrom } from "rxjs";
 import axios from "axios";
 import type {
@@ -20,13 +18,13 @@ import type {
   SyncCaseToPennylaneResult,
 } from "@planwise/shared";
 import { organizationScopeFilter, requireOrganizationId } from "@planwise/shared";
-import {
-  IntegrationCredentialDocument,
-  IntegrationSyncDocument,
-} from "../persistence/integration.schema";
+import type { IntegrationCredentialRecord } from "../../ports/driven/integration-credential.record";
+import type { IntegrationSyncRecord } from "../../ports/driven/integration-sync.record";
 import { decryptSecret, encryptSecret, tokenHint } from "../../domain/secret-crypto";
 import { signOAuthState, verifyOAuthState } from "../../domain/oauth-state";
 import type { BillingProviderAdapter } from "./billing-provider.adapter";
+import { AbstractIntegrationCredentialRepository } from "../../ports/driven/integration-credential.repository.port";
+import { AbstractIntegrationSyncRepository } from "../../ports/driven/integration-sync.repository.port";
 import {
   invoiceMetaFromBody,
   mapPennylaneRemoteStatus,
@@ -63,18 +61,17 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
 
   constructor(
     private readonly httpService: HttpService,
-    @InjectModel("IntegrationCredential", "integrations")
-    private readonly credentialModel: Model<IntegrationCredentialDocument>,
-    @InjectModel("IntegrationSync", "integrations")
-    private readonly syncModel: Model<IntegrationSyncDocument>,
+    private readonly credentials: AbstractIntegrationCredentialRepository,
+    private readonly syncs: AbstractIntegrationSyncRepository,
   ) {}
 
   async getStatus(organizationId: string): Promise<PennylaneConnectionStatus> {
     const orgId = requireOrganizationId(organizationId);
     const oauthAvailable = this.isOAuthConfigured();
-    const doc = await this.credentialModel
-      .findOne({ ...organizationScopeFilter(orgId), provider: PENNYLANE_PROVIDER })
-      .exec();
+    const doc = await this.credentials.findOne({
+      ...organizationScopeFilter(orgId),
+      provider: PENNYLANE_PROVIDER,
+    });
     if (!doc) {
       return { provider: PENNYLANE_PROVIDER, connected: false, oauthAvailable };
     }
@@ -139,37 +136,37 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
     );
 
     const now = new Date();
-    await this.credentialModel
-      .findOneAndUpdate(
-        { organizationId: orgId, provider: PENNYLANE_PROVIDER },
-        {
-          organizationId: orgId,
-          provider: PENNYLANE_PROVIDER,
-          authMethod: "api_token",
-          encryptedToken: encryptSecret(apiToken),
-          tokenHint: tokenHint(apiToken),
-          encryptedRefreshToken: null,
-          accessTokenExpiresAt: null,
-          companyId: me.id != null ? String(me.id) : undefined,
-          companyName: me.name || me.email,
-          connectedAt: now,
-        },
-        { upsert: true, new: true },
-      )
-      .exec();
+    await this.credentials.findOneAndUpdate(
+      { organizationId: orgId, provider: PENNYLANE_PROVIDER },
+      {
+        organizationId: orgId,
+        provider: PENNYLANE_PROVIDER,
+        authMethod: "api_token",
+        encryptedToken: encryptSecret(apiToken),
+        tokenHint: tokenHint(apiToken),
+        encryptedRefreshToken: null,
+        accessTokenExpiresAt: null,
+        companyId: me.id != null ? String(me.id) : undefined,
+        companyName: me.name || me.email,
+        connectedAt: now,
+      },
+      { upsert: true },
+    );
   }
 
   async disconnect(organizationId: string): Promise<PennylaneConnectionStatus> {
     const orgId = requireOrganizationId(organizationId);
-    const doc = await this.credentialModel
-      .findOne({ ...organizationScopeFilter(orgId), provider: PENNYLANE_PROVIDER })
-      .exec();
+    const doc = await this.credentials.findOne({
+      ...organizationScopeFilter(orgId),
+      provider: PENNYLANE_PROVIDER,
+    });
     if (doc) {
       await this.beforeDisconnect(doc);
     }
-    await this.credentialModel
-      .deleteOne({ ...organizationScopeFilter(orgId), provider: PENNYLANE_PROVIDER })
-      .exec();
+    await this.credentials.deleteOne({
+      ...organizationScopeFilter(orgId),
+      provider: PENNYLANE_PROVIDER,
+    });
     return {
       provider: PENNYLANE_PROVIDER,
       connected: false,
@@ -177,7 +174,7 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
     };
   }
 
-  async beforeDisconnect(doc: IntegrationCredentialDocument): Promise<void> {
+  async beforeDisconnect(doc: IntegrationCredentialRecord): Promise<void> {
     if (doc.authMethod !== "oauth") return;
     await this.revokeOAuthTokenBestEffort(doc);
   }
@@ -225,7 +222,7 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
     const invoiceUrl =
       created.public_url || created.url || created.invoice?.public_url || created.invoice?.url;
 
-    const createdDoc = await this.syncModel.create({
+    const createdDoc = await this.syncs.create({
       organizationId: orgId,
       provider: PENNYLANE_PROVIDER,
       caseId: body.caseId,
@@ -242,7 +239,7 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
     return {
       provider: PENNYLANE_PROVIDER,
       caseId: body.caseId,
-      syncId: String(createdDoc._id),
+      syncId: createdDoc.id,
       pennylaneCustomerId: String(customerId),
       pennylaneInvoiceId: invoiceId,
       draft,
@@ -250,7 +247,7 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
     };
   }
 
-  async finalize(doc: IntegrationSyncDocument): Promise<CaseInvoiceSyncStatus> {
+  async finalize(doc: IntegrationSyncRecord): Promise<CaseInvoiceSyncStatus> {
     const token = await this.requireAccessToken(doc.organizationId);
     const finalized = await this.pennylanePut<{
       draft?: boolean;
@@ -260,15 +257,19 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
       public_url?: string;
       url?: string;
     }>(token, `/customer_invoices/${syncRemoteInvoiceId(doc)}/finalize`, {});
-    return persistRemoteInvoiceState(doc, {
-      remoteStatus: mapPennylaneRemoteStatus(finalized),
-      draft: finalized.draft === true,
-      invoiceNumber: finalized.invoice_number,
-      invoiceUrl: finalized.public_url || finalized.url || doc.invoiceUrl,
-    });
+    return persistRemoteInvoiceState(
+      doc,
+      {
+        remoteStatus: mapPennylaneRemoteStatus(finalized),
+        draft: finalized.draft === true,
+        invoiceNumber: finalized.invoice_number,
+        invoiceUrl: finalized.public_url || finalized.url || doc.invoiceUrl,
+      },
+      (record) => this.syncs.save(record),
+    );
   }
 
-  async refresh(doc: IntegrationSyncDocument): Promise<CaseInvoiceSyncStatus> {
+  async refresh(doc: IntegrationSyncRecord): Promise<CaseInvoiceSyncStatus> {
     const token = await this.requireAccessToken(doc.organizationId);
     const remote = await this.pennylaneGet<{
       draft?: boolean;
@@ -278,15 +279,19 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
       public_url?: string;
       url?: string;
     }>(token, `/customer_invoices/${syncRemoteInvoiceId(doc)}`);
-    return persistRemoteInvoiceState(doc, {
-      remoteStatus: mapPennylaneRemoteStatus(remote),
-      draft: remote.draft === true || remote.status === "draft",
-      invoiceNumber: remote.invoice_number,
-      invoiceUrl: remote.public_url || remote.url || doc.invoiceUrl,
-    });
+    return persistRemoteInvoiceState(
+      doc,
+      {
+        remoteStatus: mapPennylaneRemoteStatus(remote),
+        draft: remote.draft === true || remote.status === "draft",
+        invoiceNumber: remote.invoice_number,
+        invoiceUrl: remote.public_url || remote.url || doc.invoiceUrl,
+      },
+      (record) => this.syncs.save(record),
+    );
   }
 
-  async deleteRemoteDraft(doc: IntegrationSyncDocument): Promise<void> {
+  async deleteRemoteDraft(doc: IntegrationSyncRecord): Promise<void> {
     const token = await this.requireAccessToken(doc.organizationId);
     await this.pennylaneDelete(token, `/customer_invoices/${syncRemoteInvoiceId(doc)}`);
   }
@@ -392,30 +397,29 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + Math.max(60, tokens.expiresIn) * 1000);
 
-    await this.credentialModel
-      .findOneAndUpdate(
-        { organizationId: orgId, provider: PENNYLANE_PROVIDER },
-        {
-          organizationId: orgId,
-          provider: PENNYLANE_PROVIDER,
-          authMethod: "oauth",
-          encryptedToken: encryptSecret(tokens.accessToken),
-          encryptedRefreshToken: encryptSecret(tokens.refreshToken),
-          accessTokenExpiresAt: expiresAt,
-          tokenHint: tokenHint(tokens.accessToken),
-          companyId: me.id != null ? String(me.id) : undefined,
-          companyName: me.name || me.email,
-          connectedAt: now,
-        },
-        { upsert: true, new: true },
-      )
-      .exec();
+    await this.credentials.findOneAndUpdate(
+      { organizationId: orgId, provider: PENNYLANE_PROVIDER },
+      {
+        organizationId: orgId,
+        provider: PENNYLANE_PROVIDER,
+        authMethod: "oauth",
+        encryptedToken: encryptSecret(tokens.accessToken),
+        encryptedRefreshToken: encryptSecret(tokens.refreshToken),
+        accessTokenExpiresAt: expiresAt,
+        tokenHint: tokenHint(tokens.accessToken),
+        companyId: me.id != null ? String(me.id) : undefined,
+        companyName: me.name || me.email,
+        connectedAt: now,
+      },
+      { upsert: true },
+    );
   }
 
   private async requireAccessToken(organizationId: string): Promise<string> {
-    const doc = await this.credentialModel
-      .findOne({ ...organizationScopeFilter(organizationId), provider: PENNYLANE_PROVIDER })
-      .exec();
+    const doc = await this.credentials.findOne({
+      ...organizationScopeFilter(organizationId),
+      provider: PENNYLANE_PROVIDER,
+    });
     if (!doc) {
       throw new NotFoundException(
         "Pennylane n’est pas connecté. Connectez-le dans Paramètres → Intégrations.",
@@ -436,7 +440,7 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
 
   private async refreshAccessTokenLocked(
     organizationId: string,
-    doc: IntegrationCredentialDocument,
+    doc: IntegrationCredentialRecord,
   ): Promise<string> {
     const existing = this.refreshLocks.get(organizationId);
     if (existing) return existing;
@@ -448,7 +452,7 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
     return promise;
   }
 
-  private async refreshAccessToken(doc: IntegrationCredentialDocument): Promise<string> {
+  private async refreshAccessToken(doc: IntegrationCredentialRecord): Promise<string> {
     if (!doc.encryptedRefreshToken) {
       throw new BadRequestException(
         "Session Pennylane expirée. Reconnectez Pennylane dans Paramètres → Intégrations.",
@@ -474,22 +478,20 @@ export class PennylaneBillingAdapter implements BillingProviderAdapter {
 
     const now = new Date();
     const expiresAt = new Date(now.getTime() + Math.max(60, tokens.expiresIn) * 1000);
-    await this.credentialModel
-      .findOneAndUpdate(
-        { _id: doc._id },
-        {
-          encryptedToken: encryptSecret(tokens.accessToken),
-          encryptedRefreshToken: encryptSecret(tokens.refreshToken),
-          accessTokenExpiresAt: expiresAt,
-          tokenHint: tokenHint(tokens.accessToken),
-        },
-      )
-      .exec();
+    await this.credentials.findOneAndUpdate(
+      { _id: doc.id },
+      {
+        encryptedToken: encryptSecret(tokens.accessToken),
+        encryptedRefreshToken: encryptSecret(tokens.refreshToken),
+        accessTokenExpiresAt: expiresAt,
+        tokenHint: tokenHint(tokens.accessToken),
+      },
+    );
 
     return tokens.accessToken;
   }
 
-  private async revokeOAuthTokenBestEffort(doc: IntegrationCredentialDocument): Promise<void> {
+  private async revokeOAuthTokenBestEffort(doc: IntegrationCredentialRecord): Promise<void> {
     try {
       const config = this.requireOAuthConfig();
       const token = doc.encryptedRefreshToken

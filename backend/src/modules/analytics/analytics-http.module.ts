@@ -1,14 +1,10 @@
 import { httpControllers } from "../../process-role";
 import { Module } from "@nestjs/common";
 import { AnalyticsGatewayController } from "./driving/http/analytics.controller";
-import { AbstractAnalyticsGatewayService } from "./ports/driving/analytics.gateway.service.port";
-import { AnalyticsGatewayService } from "./domain/analytics.gateway.service";
-import { OrganizationsDomainModule } from "../organizations/organizations.module";
+import { AnalyticsModule } from "./analytics.module";
 
 @Module({
-  imports: [OrganizationsDomainModule],
+  imports: [AnalyticsModule],
   controllers: httpControllers([AnalyticsGatewayController]),
-  providers: [{ provide: AbstractAnalyticsGatewayService, useClass: AnalyticsGatewayService }],
-  exports: [AbstractAnalyticsGatewayService],
 })
-export class AnalyticsModule {}
+export class AnalyticsHttpModule {}

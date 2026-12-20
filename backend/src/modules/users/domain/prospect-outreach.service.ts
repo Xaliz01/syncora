@@ -1,7 +1,4 @@
 import { Injectable, BadRequestException, ConflictException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import type { Model } from "mongoose";
-import type { ProspectOutreachDocument } from "../driven/persistence/prospect-outreach.schema";
 import {
   clampPagination,
   PROSPECT_OUTREACH_COMMENT_MAX_LENGTH,
@@ -14,13 +11,11 @@ import {
 } from "@planwise/shared";
 import { AbstractProspectOutreachService } from "../ports/driving/prospect-outreach.service.port";
 import { toProspectOutreachResponse } from "./mappers/prospect-outreach.mapper";
+import { AbstractProspectOutreachRepository } from "../ports/driven/prospect-outreach.repository.port";
 
 @Injectable()
 export class ProspectOutreachService extends AbstractProspectOutreachService {
-  constructor(
-    @InjectModel("ProspectOutreach", "users")
-    private readonly prospectOutreachModel: Model<ProspectOutreachDocument>,
-  ) {
+  constructor(private readonly prospectOutreachs: AbstractProspectOutreachRepository) {
     super();
   }
 
@@ -44,7 +39,7 @@ export class ProspectOutreachService extends AbstractProspectOutreachService {
       throw new BadRequestException("E-mail invalide");
     }
 
-    const existing = await this.prospectOutreachModel.findOne({ siren }).exec();
+    const existing = await this.prospectOutreachs.findOne({ siren });
     if (existing?.status === "sent" && status === "email_not_found") {
       throw new ConflictException("Cette entreprise a déjà été contactée");
     }
@@ -81,9 +76,7 @@ export class ProspectOutreachService extends AbstractProspectOutreachService {
       };
     }
 
-    const doc = await this.prospectOutreachModel
-      .findOneAndUpdate({ siren }, update, { upsert: true, new: true })
-      .exec();
+    const doc = await this.prospectOutreachs.findOneAndUpdate({ siren }, update, { upsert: true });
     if (!doc) throw new BadRequestException("Impossible d'enregistrer le contact");
     return toProspectOutreachResponse(doc);
   }
@@ -96,18 +89,18 @@ export class ProspectOutreachService extends AbstractProspectOutreachService {
     const comment = this.normalizeProspectComment(body.comment);
     const companyName = body.companyName.trim() || `SIREN ${siren}`;
     const sentByEmail = body.sentByEmail.trim().toLowerCase();
-    const existing = await this.prospectOutreachModel.findOne({ siren }).exec();
+    const existing = await this.prospectOutreachs.findOne({ siren });
 
     if (existing) {
       existing.comment = comment;
       existing.companyName = companyName || existing.companyName;
       existing.sentByUserId = body.sentByUserId;
       existing.sentByEmail = sentByEmail;
-      await existing.save();
+      await this.prospectOutreachs.save(existing);
       return toProspectOutreachResponse(existing);
     }
 
-    const doc = await this.prospectOutreachModel.create({
+    const doc = await this.prospectOutreachs.create({
       siren,
       companyName,
       email: "",
@@ -128,7 +121,7 @@ export class ProspectOutreachService extends AbstractProspectOutreachService {
       ...new Set(sirens.map((s) => s.trim().replace(/\s/g, "")).filter((s) => /^\d{9}$/.test(s))),
     ].slice(0, 200);
     if (normalized.length === 0) return { outreaches: [] };
-    const docs = await this.prospectOutreachModel.find({ siren: { $in: normalized } }).exec();
+    const docs = await this.prospectOutreachs.find({ siren: { $in: normalized } });
     return { outreaches: docs.map((d) => toProspectOutreachResponse(d)) };
   }
 
@@ -168,8 +161,8 @@ export class ProspectOutreachService extends AbstractProspectOutreachService {
     }
 
     const [total, docs] = await Promise.all([
-      this.prospectOutreachModel.countDocuments(query).exec(),
-      this.prospectOutreachModel.find(query).sort({ sentAt: -1 }).skip(offset).limit(limit).exec(),
+      this.prospectOutreachs.count(query),
+      this.prospectOutreachs.find(query, { sort: { sentAt: -1 }, skip: offset, limit: limit }),
     ]);
     return {
       outreaches: docs.map((d) => toProspectOutreachResponse(d)),

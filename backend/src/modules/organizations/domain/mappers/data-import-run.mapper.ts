@@ -1,9 +1,9 @@
+import type { DataImportRunRecord } from "../../ports/driven/data-import-run.record";
 import type { DataImportRunSummary } from "@planwise/shared";
-import type { DataImportRunDocument } from "../../driven/persistence/data-import-run.schema";
 
-export function toDataImportRunSummary(doc: DataImportRunDocument): DataImportRunSummary {
+export function toDataImportRunSummary(doc: DataImportRunRecord): DataImportRunSummary {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     entity: doc.entity,
     fileName: doc.fileName,

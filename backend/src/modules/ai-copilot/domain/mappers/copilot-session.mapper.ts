@@ -1,14 +1,14 @@
+import type { CopilotSessionRecord } from "../../../organizations/ports/driven/copilot-session.record";
 import type { CopilotSessionResponse } from "@planwise/shared";
-import type { CopilotSessionDocument } from "../../../organizations/driven/persistence/copilot-session.schema";
 
 export function toCopilotSessionResponse(
-  doc: CopilotSessionDocument,
+  doc: CopilotSessionRecord,
   quotaRemaining?: number,
 ): CopilotSessionResponse {
-  const createdAt = doc.get("createdAt") as Date | undefined;
-  const updatedAt = doc.get("updatedAt") as Date | undefined;
+  const createdAt = doc.createdAt as Date | undefined;
+  const updatedAt = doc.updatedAt as Date | undefined;
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     userId: doc.userId,
     userName: doc.userName,

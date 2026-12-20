@@ -1,6 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model, Types } from "mongoose";
+import { isMongoId } from "../../../shared/domain/mongo-id";
 import {
   clampPagination,
   DATA_IMPORT_MAX_ROWS,
@@ -10,16 +9,13 @@ import {
   type DataImportRunSummary,
 } from "@planwise/shared";
 import { parseOrganizationIdBody, parseOrganizationIdQuery } from "@planwise/shared/nest";
-import type { DataImportRunDocument } from "../driven/persistence/data-import-run.schema";
 import { toDataImportRunSummary } from "./mappers/data-import-run.mapper";
 import { AbstractDataImportRunsService } from "../ports/driving/data-import-runs.service.port";
+import { AbstractDataImportRunRepository } from "../ports/driven/data-import-run.repository.port";
 
 @Injectable()
 export class DataImportRunsService extends AbstractDataImportRunsService {
-  constructor(
-    @InjectModel("DataImportRun", "organizations")
-    private readonly runModel: Model<DataImportRunDocument>,
-  ) {
+  constructor(private readonly runs: AbstractDataImportRunRepository) {
     super();
   }
 
@@ -35,7 +31,7 @@ export class DataImportRunsService extends AbstractDataImportRunsService {
       ...new Set((body.createdResourceIds ?? []).map((id) => id.trim()).filter(Boolean)),
     ].slice(0, DATA_IMPORT_MAX_ROWS);
 
-    const doc = await this.runModel.create({
+    const doc = await this.runs.create({
       organizationId,
       entity: body.entity,
       fileName: body.fileName?.trim() || undefined,
@@ -61,8 +57,8 @@ export class DataImportRunsService extends AbstractDataImportRunsService {
     const { limit, offset } = clampPagination(opts);
     const filter = { organizationId: orgId };
     const [items, total] = await Promise.all([
-      this.runModel.find(filter).sort({ createdAt: -1 }).skip(offset).limit(limit).exec(),
-      this.runModel.countDocuments(filter).exec(),
+      this.runs.find(filter, { sort: { createdAt: -1 }, skip: offset, limit: limit }),
+      this.runs.count(filter),
     ]);
     return {
       items: items.map(toDataImportRunSummary),
@@ -83,8 +79,8 @@ export class DataImportRunsService extends AbstractDataImportRunsService {
     id: string,
   ): Promise<(DataImportRunSummary & { createdResourceIds: string[] }) | null> {
     const orgId = parseOrganizationIdQuery(organizationId);
-    if (!Types.ObjectId.isValid(id)) return null;
-    const doc = await this.runModel.findOne({ _id: id, organizationId: orgId }).exec();
+    if (!isMongoId(id)) return null;
+    const doc = await this.runs.findOne({ _id: id, organizationId: orgId });
     if (!doc) return null;
     return {
       ...toDataImportRunSummary(doc),
@@ -94,24 +90,21 @@ export class DataImportRunsService extends AbstractDataImportRunsService {
 
   async markRolledBack(organizationId: string, id: string): Promise<DataImportRunSummary> {
     const orgId = parseOrganizationIdBody(organizationId);
-    if (!Types.ObjectId.isValid(id)) {
+    if (!isMongoId(id)) {
       throw new NotFoundException("Import introuvable");
     }
-    const doc = await this.runModel
-      .findOneAndUpdate(
-        { _id: id, organizationId: orgId, status: "completed" },
-        {
-          $set: {
-            status: "rolled_back",
-            rolledBackAt: new Date(),
-            createdResourceIds: [],
-          },
+    const doc = await this.runs.findOneAndUpdate(
+      { _id: id, organizationId: orgId, status: "completed" },
+      {
+        $set: {
+          status: "rolled_back",
+          rolledBackAt: new Date(),
+          createdResourceIds: [],
         },
-        { new: true },
-      )
-      .exec();
+      },
+    );
     if (!doc) {
-      const existing = await this.runModel.findOne({ _id: id, organizationId: orgId }).exec();
+      const existing = await this.runs.findOne({ _id: id, organizationId: orgId });
       if (!existing) throw new NotFoundException("Import introuvable");
       if (existing.status === "rolled_back") {
         throw new BadRequestException("Cet import a déjà été annulé");

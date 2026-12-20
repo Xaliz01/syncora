@@ -20,6 +20,20 @@ import { AbstractImpersonationAuditService } from "./ports/driving/impersonation
 import { ImpersonationAuditService } from "./domain/impersonation-audit.service";
 import { AbstractEmailTemplatesService } from "./ports/driving/email-templates.service.port";
 import { EmailTemplatesService } from "./domain/email-templates.service";
+import { AbstractEmailTemplateRepository } from "./ports/driven/email-template.repository.port";
+import { MongoEmailTemplateRepository } from "./driven/persistence/email-template.mongo.repository";
+import { AbstractOrganizationMembershipRepository } from "./ports/driven/organization-membership.repository.port";
+import { MongoOrganizationMembershipRepository } from "./driven/persistence/organization-membership.mongo.repository";
+import { AbstractProspectOutreachRepository } from "./ports/driven/prospect-outreach.repository.port";
+import { MongoProspectOutreachRepository } from "./driven/persistence/prospect-outreach.mongo.repository";
+import { AbstractSupportImpersonationAuditRepository } from "./ports/driven/support-impersonation-audit.repository.port";
+import { MongoSupportImpersonationAuditRepository } from "./driven/persistence/support-impersonation-audit.mongo.repository";
+import { AbstractUserPreferencesRepository } from "./ports/driven/user-preferences.repository.port";
+import { MongoUserPreferencesRepository } from "./driven/persistence/user-preferences.mongo.repository";
+import { AbstractUserSessionRepository } from "./ports/driven/user-session.repository.port";
+import { MongoUserSessionRepository } from "./driven/persistence/user-session.mongo.repository";
+import { AbstractUserRepository } from "./ports/driven/user.repository.port";
+import { MongoUserRepository } from "./driven/persistence/user.mongo.repository";
 
 @Module({
   imports: [
@@ -37,6 +51,19 @@ import { EmailTemplatesService } from "./domain/email-templates.service";
     ),
   ],
   providers: [
+    { provide: AbstractEmailTemplateRepository, useClass: MongoEmailTemplateRepository },
+    {
+      provide: AbstractOrganizationMembershipRepository,
+      useClass: MongoOrganizationMembershipRepository,
+    },
+    { provide: AbstractProspectOutreachRepository, useClass: MongoProspectOutreachRepository },
+    {
+      provide: AbstractSupportImpersonationAuditRepository,
+      useClass: MongoSupportImpersonationAuditRepository,
+    },
+    { provide: AbstractUserPreferencesRepository, useClass: MongoUserPreferencesRepository },
+    { provide: AbstractUserSessionRepository, useClass: MongoUserSessionRepository },
+    { provide: AbstractUserRepository, useClass: MongoUserRepository },
     { provide: AbstractUsersService, useClass: UsersService },
     { provide: AbstractUserSessionsService, useClass: UserSessionsService },
     { provide: AbstractUserPreferencesService, useClass: UserPreferencesService },

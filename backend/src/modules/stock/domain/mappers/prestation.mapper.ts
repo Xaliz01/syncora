@@ -1,10 +1,10 @@
+import type { PrestationRecord } from "../../ports/driven/prestation.record";
 import type { PrestationResponse, TvaRate } from "@planwise/shared";
-import type { PrestationDocument } from "../../driven/persistence/prestation.schema";
 import { normalizeTvaRate } from "../utils/validation.utils";
 
-export function toPrestationResponse(doc: PrestationDocument): PrestationResponse {
+export function toPrestationResponse(doc: PrestationRecord): PrestationResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     name: doc.name,
     reference: doc.reference,
@@ -13,8 +13,8 @@ export function toPrestationResponse(doc: PrestationDocument): PrestationRespons
     defaultPrice: doc.defaultPrice,
     defaultTvaRate: normalizeTvaRate(doc.defaultTvaRate) as TvaRate,
     isActive: doc.isActive,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

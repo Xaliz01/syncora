@@ -8,8 +8,6 @@ import {
   Logger,
   NotFoundException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   COPILOT_SYSTEM_PROMPT,
   COPILOT_VOICE_USAGE,
@@ -44,7 +42,6 @@ import {
   assertOrganizationScopedListNest,
   assertOrganizationScopedResourceNest,
 } from "@planwise/shared/nest";
-import type { CopilotSessionDocument } from "../../organizations/driven/persistence/copilot-session.schema";
 import { AssistantLlmClient } from "../../assistant/driven/llm/llm.client";
 import { AbstractPermissionsService } from "../../permissions/ports/driving/permissions.service.port";
 import { resolveCallerPermissions } from "../../permissions/domain/caller-access";
@@ -57,6 +54,8 @@ import { AbstractInterventionsService } from "../../cases/ports/driving/interven
 import { AbstractAiQuotaService } from "../ports/driving/ai-quota.service.port";
 import { AbstractAiCopilotService } from "../ports/driving/ai-copilot.service.port";
 import { toCopilotSessionResponse } from "./mappers/copilot-session.mapper";
+import { AbstractCopilotSessionRepository } from "../../organizations/ports/driven/copilot-session.repository.port";
+import type { CopilotSessionRecord } from "../../organizations/ports/driven/copilot-session.record";
 
 function norm(value: string): string {
   return value.trim().toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
@@ -75,8 +74,7 @@ export class AiCopilotService extends AbstractAiCopilotService {
   private readonly logger = new Logger(AiCopilotService.name);
 
   constructor(
-    @InjectModel("CopilotSession", "organizations")
-    private readonly sessions: Model<CopilotSessionDocument>,
+    private readonly sessions: AbstractCopilotSessionRepository,
     private readonly quota: AbstractAiQuotaService,
     private readonly llm: AssistantLlmClient,
     private readonly subscriptions: AbstractSubscriptionsGatewayService,
@@ -197,8 +195,7 @@ export class AiCopilotService extends AbstractAiCopilotService {
           action.status = "rejected";
         }
       }
-      doc.markModified("actions");
-      await doc.save();
+      await this.sessions.save(doc);
       return this.scoped(user, doc);
     }
 
@@ -225,8 +222,7 @@ export class AiCopilotService extends AbstractAiCopilotService {
       }
     } catch (err) {
       this.mergeApplied(doc, actions);
-      doc.markModified("actions");
-      await doc.save();
+      await this.sessions.save(doc);
       throw err;
     }
 
@@ -246,8 +242,7 @@ export class AiCopilotService extends AbstractAiCopilotService {
     doc.message = plan.edited
       ? "Actions modifiées puis enregistrées. Aucun envoi au client."
       : "Actions enregistrées. Aucun envoi au client.";
-    doc.markModified("actions");
-    await doc.save();
+    await this.sessions.save(doc);
     return this.scoped(user, doc);
   }
 
@@ -259,14 +254,8 @@ export class AiCopilotService extends AbstractAiCopilotService {
     await this.access(user);
     const filter = { organizationId: user.organizationId };
     const [docs, total] = await Promise.all([
-      this.sessions
-        .find(filter)
-        .sort({ createdAt: -1 })
-        .skip(offset)
-        .limit(limit)
-        .select("-audioData")
-        .exec(),
-      this.sessions.countDocuments(filter).exec(),
+      this.sessions.find(filter, { sort: { createdAt: -1 }, skip: offset, limit: limit }),
+      this.sessions.count(filter),
     ]);
     const sessions = assertOrganizationScopedListNest(
       user.organizationId,
@@ -286,10 +275,10 @@ export class AiCopilotService extends AbstractAiCopilotService {
     if (!/^[a-f0-9]{24}$/i.test(sessionId)) {
       throw new NotFoundException("Instruction introuvable");
     }
-    const doc = await this.sessions
-      .findOne({ _id: sessionId, organizationId: user.organizationId })
-      .select("organizationId audioAvailable audioMimeType audioData")
-      .exec();
+    const doc = await this.sessions.findOne({
+      _id: sessionId,
+      organizationId: user.organizationId,
+    });
     if (!doc?.audioAvailable || !doc.audioData?.length) {
       throw new NotFoundException("Aucun enregistrement audio pour cette instruction.");
     }
@@ -357,12 +346,12 @@ export class AiCopilotService extends AbstractAiCopilotService {
       transcript: string;
       audio?: { mimeType: string; data: Buffer };
       intent: string;
-      status: CopilotSessionDocument["status"];
+      status: CopilotSessionRecord["status"];
       message?: string;
       actions: CopilotProposedAction[];
       approxTokens?: number;
     },
-  ): Promise<CopilotSessionDocument> {
+  ): Promise<CopilotSessionRecord> {
     return this.sessions.create({
       organizationId: user.organizationId,
       userId: user.id,
@@ -380,20 +369,21 @@ export class AiCopilotService extends AbstractAiCopilotService {
     });
   }
 
-  private async requireSession(user: AuthUser, sessionId: string): Promise<CopilotSessionDocument> {
+  private async requireSession(user: AuthUser, sessionId: string): Promise<CopilotSessionRecord> {
     if (!/^[a-f0-9]{24}$/i.test(sessionId)) {
       throw new NotFoundException("Instruction introuvable");
     }
-    const doc = await this.sessions
-      .findOne({ _id: sessionId, organizationId: user.organizationId })
-      .exec();
+    const doc = await this.sessions.findOne({
+      _id: sessionId,
+      organizationId: user.organizationId,
+    });
     if (!doc) throw new NotFoundException("Instruction introuvable");
     return doc;
   }
 
   private scoped(
     user: AuthUser,
-    doc: CopilotSessionDocument,
+    doc: CopilotSessionRecord,
     quotaRemaining?: number,
   ): CopilotSessionResponse {
     return assertOrganizationScopedResourceNest(
@@ -646,7 +636,7 @@ export class AiCopilotService extends AbstractAiCopilotService {
     return resolved;
   }
 
-  private mergeApplied(doc: CopilotSessionDocument, applied: CopilotProposedAction[]): void {
+  private mergeApplied(doc: CopilotSessionRecord, applied: CopilotProposedAction[]): void {
     doc.actions = doc.actions.map(
       (action) => applied.find((item) => item.id === action.id) ?? action,
     );

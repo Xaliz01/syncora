@@ -1,8 +1,8 @@
+import type { UserPreferencesRecord } from "../../ports/driven/user-preferences.record";
 import { resolveQuickActionsForOrganization, type UserPreferences } from "@planwise/shared";
-import type { UserPreferencesDocument } from "../../driven/persistence/user-preferences.schema";
 
 export function toUserPreferences(
-  doc: UserPreferencesDocument,
+  doc: UserPreferencesRecord,
   organizationId?: string,
 ): UserPreferences {
   const quickActions = resolveQuickActionsForOrganization({

@@ -1,16 +1,16 @@
+import type { NotificationPreferencesRecord } from "../../ports/driven/notification-preferences.record";
 import type { NotificationPreferencesResponse } from "@planwise/shared";
 import { mergeNotificationPreferencesWithDefaults } from "@planwise/shared";
-import type { NotificationPreferencesDocument } from "../../driven/persistence/notification-preferences.schema";
 
 export function toNotificationPreferencesResponse(
-  doc: NotificationPreferencesDocument,
+  doc: NotificationPreferencesRecord,
 ): NotificationPreferencesResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     userId: doc.userId,
     organizationId: doc.organizationId,
     preferences: mergeNotificationPreferencesWithDefaults(doc.preferences),
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
   };
 }

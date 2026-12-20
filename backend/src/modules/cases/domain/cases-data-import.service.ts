@@ -1,6 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model, Types } from "mongoose";
+import { isMongoId } from "../../../shared/domain/mongo-id";
 import {
   activeDocumentFilter,
   buildCaseDisplayTitle,
@@ -14,12 +13,11 @@ import {
   type InterventionStatus,
 } from "@planwise/shared";
 import { parseOrganizationIdBody } from "@planwise/shared/nest";
-import type { CaseDocument } from "../driven/persistence/case.schema";
-import type { InterventionDocument } from "../driven/persistence/intervention.schema";
-import type { InterventionTypeDocument } from "../driven/persistence/intervention-type.schema";
 import { AbstractCasesDataImportService } from "../ports/driving/cases-data-import.service.port";
-import { generateCaseNumber } from "./utils/case-number.utils";
 import { isDuplicateKeyError } from "./utils";
+import { AbstractCaseRepository } from "../ports/driven/case.repository.port";
+import { AbstractInterventionRepository } from "../ports/driven/intervention.repository.port";
+import { AbstractInterventionTypeRepository } from "../ports/driven/intervention-type.repository.port";
 
 const CASE_STATUSES: CaseStatus[] = [
   "draft",
@@ -50,12 +48,9 @@ function parseOptionalDate(value?: string): Date | undefined {
 @Injectable()
 export class CasesDataImportService extends AbstractCasesDataImportService {
   constructor(
-    @InjectModel("Case", "cases")
-    private readonly caseModel: Model<CaseDocument>,
-    @InjectModel("Intervention", "cases")
-    private readonly interventionModel: Model<InterventionDocument>,
-    @InjectModel("InterventionType", "cases")
-    private readonly interventionTypeModel: Model<InterventionTypeDocument>,
+    private readonly cases: AbstractCaseRepository,
+    private readonly interventions: AbstractInterventionRepository,
+    private readonly interventionTypes: AbstractInterventionTypeRepository,
   ) {
     super();
   }
@@ -169,9 +164,11 @@ export class CasesDataImportService extends AbstractCasesDataImportService {
         ? body.customerDisplayNameByExternalId?.[row.customerExternalId.trim()]
         : undefined;
       try {
-        const existing = await this.caseModel
-          .findOne({ organizationId, importExternalId: externalId, ...activeDocumentFilter })
-          .exec();
+        const existing = await this.cases.findOne({
+          organizationId,
+          importExternalId: externalId,
+          ...activeDocumentFilter,
+        });
         if (existing) {
           existing.reference = reference;
           existing.title = buildCaseDisplayTitle(existing.caseNumber, partyLabel);
@@ -184,15 +181,15 @@ export class CasesDataImportService extends AbstractCasesDataImportService {
           existing.dueDate = dueDate;
           existing.tags = tags;
           existing.importExternalId = externalId;
-          await existing.save();
+          await this.cases.save(existing);
           result.updated += 1;
-          result.mappings.push({ externalId, id: existing._id.toString(), action: "updated" });
+          result.mappings.push({ externalId, id: existing.id, action: "updated" });
         } else {
           let created = false;
           for (let attempt = 0; attempt < 5 && !created; attempt += 1) {
             try {
-              const caseNumber = await generateCaseNumber(this.caseModel, organizationId);
-              const doc = await this.caseModel.create({
+              const caseNumber = await this.cases.allocateCaseNumber(organizationId);
+              const doc = await this.cases.create({
                 organizationId,
                 caseNumber,
                 ...(reference ? { reference } : {}),
@@ -212,7 +209,7 @@ export class CasesDataImportService extends AbstractCasesDataImportService {
                 interventionCount: 0,
               });
               result.created += 1;
-              result.mappings.push({ externalId, id: doc._id.toString(), action: "created" });
+              result.mappings.push({ externalId, id: doc.id, action: "created" });
               created = true;
             } catch (err) {
               if (!isDuplicateKeyError(err) || attempt === 4) throw err;
@@ -281,9 +278,11 @@ export class CasesDataImportService extends AbstractCasesDataImportService {
         continue;
       }
 
-      const caseDoc = await this.caseModel
-        .findOne({ _id: caseId, organizationId, ...activeDocumentFilter })
-        .exec();
+      const caseDoc = await this.cases.findOne({
+        _id: caseId,
+        organizationId,
+        ...activeDocumentFilter,
+      });
       if (!caseDoc) {
         result.skipped += 1;
         result.errors.push({
@@ -409,9 +408,11 @@ export class CasesDataImportService extends AbstractCasesDataImportService {
 
       const externalId = row.externalId.trim();
       try {
-        const existing = await this.interventionModel
-          .findOne({ organizationId, importExternalId: externalId, ...activeDocumentFilter })
-          .exec();
+        const existing = await this.interventions.findOne({
+          organizationId,
+          importExternalId: externalId,
+          ...activeDocumentFilter,
+        });
         const fields = {
           caseId,
           title: row.title.trim(),
@@ -435,31 +436,31 @@ export class CasesDataImportService extends AbstractCasesDataImportService {
         if (existing) {
           const prevCaseId = existing.caseId;
           Object.assign(existing, fields);
-          await existing.save();
+          await this.interventions.save(existing);
           if (prevCaseId !== caseId) {
-            await this.caseModel.updateOne(
+            await this.cases.updateOne(
               { _id: prevCaseId, organizationId },
               { $inc: { interventionCount: -1 } },
             );
-            await this.caseModel.updateOne(
+            await this.cases.updateOne(
               { _id: caseId, organizationId },
               { $inc: { interventionCount: 1 } },
             );
           }
           result.updated += 1;
-          result.mappings.push({ externalId, id: existing._id.toString(), action: "updated" });
+          result.mappings.push({ externalId, id: existing.id, action: "updated" });
         } else {
-          const doc = await this.interventionModel.create({
+          const doc = await this.interventions.create({
             organizationId,
             ...fields,
             billingStatus: "none",
           });
-          await this.caseModel.updateOne(
+          await this.cases.updateOne(
             { _id: caseId, organizationId },
             { $inc: { interventionCount: 1 } },
           );
           result.created += 1;
-          result.mappings.push({ externalId, id: doc._id.toString(), action: "created" });
+          result.mappings.push({ externalId, id: doc.id, action: "created" });
         }
       } catch (e) {
         result.skipped += 1;
@@ -480,45 +481,33 @@ export class CasesDataImportService extends AbstractCasesDataImportService {
     const orgId = parseOrganizationIdBody(organizationId);
     const ids = [...new Set(externalIds.map((id) => id.trim()).filter(Boolean))];
     if (ids.length === 0) return {};
-    const docs = await this.caseModel
-      .find({
-        organizationId: orgId,
-        importExternalId: { $in: ids },
-        ...activeDocumentFilter,
-      })
-      .select("_id importExternalId")
-      .exec();
+    const docs = await this.cases.find({
+      organizationId: orgId,
+      importExternalId: { $in: ids },
+      ...activeDocumentFilter,
+    });
     const map: Record<string, string> = {};
     for (const doc of docs) {
-      if (doc.importExternalId) map[doc.importExternalId] = doc._id.toString();
+      if (doc.importExternalId) map[doc.importExternalId] = doc.id;
     }
     return map;
   }
 
   async deleteCreated(body: DataImportDeleteCreatedBody): Promise<DataImportDeleteCreatedResult> {
     const organizationId = parseOrganizationIdBody(body.organizationId);
-    const objectIds = [
-      ...new Set(
-        (body.ids ?? [])
-          .map((id) => id.trim())
-          .filter((id) => Types.ObjectId.isValid(id))
-          .map((id) => new Types.ObjectId(id)),
-      ),
-    ];
-    if (objectIds.length === 0) return { deleted: 0 };
+    const ids = [...new Set((body.ids ?? []).map((id) => id.trim()).filter((id) => isMongoId(id)))];
+    if (ids.length === 0) return { deleted: 0 };
 
     let deleted = 0;
     const chunkSize = 500;
-    for (let i = 0; i < objectIds.length; i += chunkSize) {
-      const chunk = objectIds.slice(i, i + chunkSize);
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const chunk = ids.slice(i, i + chunkSize);
       if (body.entity === "cases") {
-        const res = await this.caseModel.deleteMany({ organizationId, _id: { $in: chunk } }).exec();
-        deleted += res.deletedCount ?? 0;
+        const res = await this.cases.deleteMany({ organizationId, _id: { $in: chunk } });
+        deleted += res;
       } else if (body.entity === "interventions") {
-        const res = await this.interventionModel
-          .deleteMany({ organizationId, _id: { $in: chunk } })
-          .exec();
-        deleted += res.deletedCount ?? 0;
+        const res = await this.interventions.deleteMany({ organizationId, _id: { $in: chunk } });
+        deleted += res;
       } else {
         throw new Error(`Entité non gérée : ${body.entity}`);
       }
@@ -531,24 +520,26 @@ export class CasesDataImportService extends AbstractCasesDataImportService {
     name: string,
     color?: string,
   ): Promise<{ typeId: string; typeName: string; typeColor?: string }> {
-    const existing = await this.interventionTypeModel
-      .findOne({ organizationId, name, ...activeDocumentFilter })
-      .exec();
+    const existing = await this.interventionTypes.findOne({
+      organizationId,
+      name,
+      ...activeDocumentFilter,
+    });
     if (existing) {
       return {
-        typeId: existing._id.toString(),
+        typeId: existing.id,
         typeName: existing.name,
         typeColor: existing.color,
       };
     }
     const hex = color && /^#[0-9a-fA-F]{6}$/.test(color) ? color : "#6366f1";
-    const created = await this.interventionTypeModel.create({
+    const created = await this.interventionTypes.create({
       organizationId,
       name,
       color: hex,
     });
     return {
-      typeId: created._id.toString(),
+      typeId: created.id,
       typeName: created.name,
       typeColor: created.color,
     };

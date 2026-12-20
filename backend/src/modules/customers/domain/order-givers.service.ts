@@ -1,6 +1,4 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   clampPagination,
   organizationScopeFilter,
@@ -14,24 +12,22 @@ import {
   assertOrganizationScopedResourceNest,
   parseOrganizationIdBody,
 } from "@planwise/shared/nest";
-import type { OrderGiverDocument } from "../driven/persistence/order-giver.schema";
 import { toOrderGiverResponse } from "./mappers/order-giver.mapper";
 import { AbstractOrderGiversService } from "../ports/driving/order-givers.service.port";
+import { AbstractOrderGiverRepository } from "../ports/driven/order-giver.repository.port";
+import type { OrderGiverRecord } from "../ports/driven/customer.record";
 import { buildPersonSearchOr } from "./person-search.query";
 
 @Injectable()
 export class OrderGiversService extends AbstractOrderGiversService {
-  constructor(
-    @InjectModel("OrderGiver", "customers")
-    private readonly orderGiverModel: Model<OrderGiverDocument>,
-  ) {
+  constructor(private readonly orderGivers: AbstractOrderGiverRepository) {
     super();
   }
 
   async createOrderGiver(body: CreateOrderGiverBody): Promise<OrderGiverResponse> {
     const organizationId = parseOrganizationIdBody(body.organizationId);
     this.validateCreateOrderGiver(body);
-    const doc = await this.orderGiverModel.create({
+    const doc = await this.orderGivers.create({
       organizationId,
       kind: body.kind,
       firstName: body.firstName?.trim() || undefined,
@@ -75,11 +71,10 @@ export class OrderGiversService extends AbstractOrderGiversService {
     }
 
     if (ids.length > 0) {
-      const docs = await this.orderGiverModel
-        .find(query)
-        .sort({ updatedAt: -1 })
-        .limit(ids.length)
-        .exec();
+      const docs = await this.orderGivers.find(query, {
+        sort: { updatedAt: -1 },
+        limit: ids.length,
+      });
       const orderGivers = assertOrganizationScopedListNest(
         organizationId,
         docs.map((d) => toOrderGiverResponse(d)),
@@ -93,8 +88,8 @@ export class OrderGiversService extends AbstractOrderGiversService {
     });
 
     const [total, docs] = await Promise.all([
-      this.orderGiverModel.countDocuments(query).exec(),
-      this.orderGiverModel.find(query).sort({ updatedAt: -1 }).skip(offset).limit(limit).exec(),
+      this.orderGivers.count(query),
+      this.orderGivers.find(query, { sort: { updatedAt: -1 }, skip: offset, limit }),
     ]);
 
     const orderGivers = assertOrganizationScopedListNest(
@@ -105,9 +100,10 @@ export class OrderGiversService extends AbstractOrderGiversService {
   }
 
   async getOrderGiver(id: string, organizationId: string): Promise<OrderGiverResponse> {
-    const doc = await this.orderGiverModel
-      .findOne({ _id: id, ...organizationScopeFilter(organizationId) })
-      .exec();
+    const doc = await this.orderGivers.findOne({
+      _id: id,
+      ...organizationScopeFilter(organizationId),
+    });
     if (!doc) throw new NotFoundException("Donneur d'ordre introuvable");
     return assertOrganizationScopedResourceNest(
       organizationId,
@@ -148,13 +144,10 @@ export class OrderGiversService extends AbstractOrderGiversService {
             };
     }
 
-    const doc = await this.orderGiverModel
-      .findOneAndUpdate(
-        { _id: id, ...organizationScopeFilter(organizationId) },
-        { $set: setUpdate },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.orderGivers.findOneAndUpdate(
+      { _id: id, ...organizationScopeFilter(organizationId) },
+      { $set: setUpdate },
+    );
     if (!doc) throw new NotFoundException("Donneur d'ordre introuvable");
 
     this.validateOrderGiverDoc(doc);
@@ -166,19 +159,16 @@ export class OrderGiversService extends AbstractOrderGiversService {
   }
 
   async deleteOrderGiver(id: string, organizationId: string): Promise<{ deleted: true }> {
-    const res = await this.orderGiverModel
-      .findOneAndUpdate(
-        { _id: id, ...organizationScopeFilter(organizationId) },
-        { $set: { deletedAt: new Date() } },
-        { new: true },
-      )
-      .exec();
+    const res = await this.orderGivers.findOneAndUpdate(
+      { _id: id, ...organizationScopeFilter(organizationId) },
+      { $set: { deletedAt: new Date() } },
+    );
     if (!res) throw new NotFoundException("Donneur d'ordre introuvable");
     return { deleted: true };
   }
 
   async purgeTestData(organizationId: string): Promise<{ purged: true }> {
-    await this.orderGiverModel.deleteMany({ organizationId, isTestData: true }).exec();
+    await this.orderGivers.deleteMany({ organizationId, isTestData: true });
     return { purged: true };
   }
 
@@ -205,7 +195,7 @@ export class OrderGiversService extends AbstractOrderGiversService {
     }
   }
 
-  private validateOrderGiverDoc(doc: OrderGiverDocument): void {
+  private validateOrderGiverDoc(doc: OrderGiverRecord): void {
     if (doc.kind === "company" && !doc.companyName?.trim()) {
       throw new BadRequestException("La raison sociale est obligatoire pour une personne morale");
     }

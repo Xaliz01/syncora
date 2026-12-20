@@ -12,7 +12,7 @@ Planwise est un **CRM SaaS orienté opérations terrain**. Il permet de :
 ## Architecture & stack
 
 - **Architecture**
-  - Monolithe modulaire **hexagonal** (`services/api`), trois processus : API, worker, notifications
+  - Monolithe modulaire **hexagonal** (`backend/`), trois processus : API, worker, notifications
   - **API REST**
   - Package `@planwise/shared` pour partager les **types** et contrats front/back
 
@@ -39,8 +39,7 @@ Planwise est un **CRM SaaS orienté opérations terrain**. Il permet de :
 planwise/
   apps/
     frontend/              # Frontend React/Tailwind/TanStack Query/Playwright
-  services/
-    api/           # API Nest (domaines, crons worker et notifications)
+  backend/                 # API Nest hexagonale (domaines, crons worker et notifications)
   packages/
     shared/                # Types & contrats partagés (@planwise/shared)
   docker-compose.yml       # MongoDB pour le dev local

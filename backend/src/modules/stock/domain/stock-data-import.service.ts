@@ -1,6 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model, Types } from "mongoose";
+import { isMongoId } from "../../../shared/domain/mongo-id";
 import {
   activeDocumentFilter,
   type DataImportBulkResult,
@@ -10,11 +9,11 @@ import {
   type ImportPrestationsBody,
 } from "@planwise/shared";
 import { parseOrganizationIdBody } from "@planwise/shared/nest";
-import type { ArticleDocument } from "../driven/persistence/article.schema";
-import type { PrestationDocument } from "../driven/persistence/prestation.schema";
-import type { StockMovementDocument } from "../driven/persistence/stock-movement.schema";
 import { AbstractStockDataImportService } from "../ports/driving/stock-data-import.service.port";
 import { AbstractStockLocationService } from "../ports/driving/stock-location.service.port";
+import { AbstractArticleRepository } from "../ports/driven/article.repository.port";
+import { AbstractPrestationRepository } from "../ports/driven/prestation.repository.port";
+import { AbstractStockMovementRepository } from "../ports/driven/stock-movement.repository.port";
 import {
   normalizeArticleReference,
   normalizeTvaRate,
@@ -28,12 +27,9 @@ function emptyResult(): DataImportBulkResult {
 @Injectable()
 export class StockDataImportService extends AbstractStockDataImportService {
   constructor(
-    @InjectModel("Article", "stock")
-    private readonly articleModel: Model<ArticleDocument>,
-    @InjectModel("Prestation", "stock")
-    private readonly prestationModel: Model<PrestationDocument>,
-    @InjectModel("StockMovement", "stock")
-    private readonly stockMovementModel: Model<StockMovementDocument>,
+    private readonly articles: AbstractArticleRepository,
+    private readonly prestations: AbstractPrestationRepository,
+    private readonly stockMovements: AbstractStockMovementRepository,
     private readonly stockLocationService: AbstractStockLocationService,
   ) {
     super();
@@ -95,9 +91,11 @@ export class StockDataImportService extends AbstractStockDataImportService {
             ? ensureNonNegativeNumber(Number(row.defaultPrice), "defaultPrice")
             : undefined;
 
-        const existing = await this.articleModel
-          .findOne({ organizationId, importExternalId: externalId, ...activeDocumentFilter })
-          .exec();
+        const existing = await this.articles.findOne({
+          organizationId,
+          importExternalId: externalId,
+          ...activeDocumentFilter,
+        });
 
         const locationStocks =
           initialStock > 0 && defaultLocationId
@@ -113,13 +111,15 @@ export class StockDataImportService extends AbstractStockDataImportService {
           existing.reorderPoint = reorderPoint;
           existing.targetStock = targetStock;
           existing.isActive = true;
-          await existing.save();
+          await this.articles.save(existing);
           result.updated += 1;
-          result.mappings.push({ externalId, id: existing._id.toString(), action: "updated" });
+          result.mappings.push({ externalId, id: existing.id, action: "updated" });
         } else {
-          const byRef = await this.articleModel
-            .findOne({ organizationId, reference, ...activeDocumentFilter })
-            .exec();
+          const byRef = await this.articles.findOne({
+            organizationId,
+            reference,
+            ...activeDocumentFilter,
+          });
           if (byRef) {
             byRef.importExternalId = externalId;
             byRef.name = row.name.trim();
@@ -129,11 +129,11 @@ export class StockDataImportService extends AbstractStockDataImportService {
             byRef.reorderPoint = reorderPoint;
             byRef.targetStock = targetStock;
             byRef.isActive = true;
-            await byRef.save();
+            await this.articles.save(byRef);
             result.updated += 1;
-            result.mappings.push({ externalId, id: byRef._id.toString(), action: "updated" });
+            result.mappings.push({ externalId, id: byRef.id, action: "updated" });
           } else {
-            const doc = await this.articleModel.create({
+            const doc = await this.articles.create({
               organizationId,
               name: row.name.trim(),
               reference,
@@ -149,7 +149,7 @@ export class StockDataImportService extends AbstractStockDataImportService {
               lastMovementAt: initialStock > 0 ? new Date() : undefined,
             });
             result.created += 1;
-            result.mappings.push({ externalId, id: doc._id.toString(), action: "created" });
+            result.mappings.push({ externalId, id: doc.id, action: "created" });
           }
         }
       } catch (e) {
@@ -210,9 +210,11 @@ export class StockDataImportService extends AbstractStockDataImportService {
       try {
         const defaultPrice = ensureNonNegativeNumber(Number(row.defaultPrice ?? 0), "defaultPrice");
         const defaultTvaRate = normalizeTvaRate(row.defaultTvaRate);
-        const existing = await this.prestationModel
-          .findOne({ organizationId, importExternalId: externalId, ...activeDocumentFilter })
-          .exec();
+        const existing = await this.prestations.findOne({
+          organizationId,
+          importExternalId: externalId,
+          ...activeDocumentFilter,
+        });
 
         if (existing) {
           existing.name = row.name.trim();
@@ -222,13 +224,15 @@ export class StockDataImportService extends AbstractStockDataImportService {
           existing.defaultPrice = defaultPrice;
           existing.defaultTvaRate = defaultTvaRate;
           existing.isActive = true;
-          await existing.save();
+          await this.prestations.save(existing);
           result.updated += 1;
-          result.mappings.push({ externalId, id: existing._id.toString(), action: "updated" });
+          result.mappings.push({ externalId, id: existing.id, action: "updated" });
         } else {
-          const byRef = await this.prestationModel
-            .findOne({ organizationId, reference, ...activeDocumentFilter })
-            .exec();
+          const byRef = await this.prestations.findOne({
+            organizationId,
+            reference,
+            ...activeDocumentFilter,
+          });
           if (byRef) {
             byRef.importExternalId = externalId;
             byRef.name = row.name.trim();
@@ -237,11 +241,11 @@ export class StockDataImportService extends AbstractStockDataImportService {
             byRef.defaultPrice = defaultPrice;
             byRef.defaultTvaRate = defaultTvaRate;
             byRef.isActive = true;
-            await byRef.save();
+            await this.prestations.save(byRef);
             result.updated += 1;
-            result.mappings.push({ externalId, id: byRef._id.toString(), action: "updated" });
+            result.mappings.push({ externalId, id: byRef.id, action: "updated" });
           } else {
-            const doc = await this.prestationModel.create({
+            const doc = await this.prestations.create({
               organizationId,
               name: row.name.trim(),
               reference,
@@ -253,7 +257,7 @@ export class StockDataImportService extends AbstractStockDataImportService {
               importExternalId: externalId,
             });
             result.created += 1;
-            result.mappings.push({ externalId, id: doc._id.toString(), action: "created" });
+            result.mappings.push({ externalId, id: doc.id, action: "created" });
           }
         }
       } catch (e) {
@@ -270,31 +274,20 @@ export class StockDataImportService extends AbstractStockDataImportService {
 
   async deleteCreated(body: DataImportDeleteCreatedBody): Promise<DataImportDeleteCreatedResult> {
     const organizationId = parseOrganizationIdBody(body.organizationId);
-    const ids = [
-      ...new Set(
-        (body.ids ?? []).map((id) => id.trim()).filter((id) => Types.ObjectId.isValid(id)),
-      ),
-    ];
+    const ids = [...new Set((body.ids ?? []).map((id) => id.trim()).filter((id) => isMongoId(id)))];
     if (ids.length === 0) return { deleted: 0 };
 
     let deleted = 0;
     const chunkSize = 500;
     for (let i = 0; i < ids.length; i += chunkSize) {
       const chunk = ids.slice(i, i + chunkSize);
-      const objectIds = chunk.map((id) => new Types.ObjectId(id));
       if (body.entity === "articles") {
-        await this.stockMovementModel
-          .deleteMany({ organizationId, articleId: { $in: chunk } })
-          .exec();
-        const res = await this.articleModel
-          .deleteMany({ organizationId, _id: { $in: objectIds } })
-          .exec();
-        deleted += res.deletedCount ?? 0;
+        await this.stockMovements.deleteMany({ organizationId, articleId: { $in: chunk } });
+        const res = await this.articles.deleteMany({ organizationId, _id: { $in: chunk } });
+        deleted += res;
       } else if (body.entity === "prestations") {
-        const res = await this.prestationModel
-          .deleteMany({ organizationId, _id: { $in: objectIds } })
-          .exec();
-        deleted += res.deletedCount ?? 0;
+        const res = await this.prestations.deleteMany({ organizationId, _id: { $in: chunk } });
+        deleted += res;
       } else {
         throw new Error(`Entité non gérée : ${body.entity}`);
       }

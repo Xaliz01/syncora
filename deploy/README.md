@@ -28,8 +28,8 @@ stateless hormis MongoDB et le volume documents).
 L’API et le worker appliquent les migrations [migrate-mongo](https://github.com/seppevs/migrate-mongo)
 au démarrage (`runDatabaseMigrations`), une base à la fois :
 
-- Config : `services/api/migrate-mongo-config.js` (`MIGRATE_DATABASE` + `MONGODB_URI`)
-- Fichiers : `services/api/migrations/<base>/*.js`
+- Config : `backend/migrate-mongo-config.js` (`MIGRATE_DATABASE` + `MONGODB_URI`)
+- Fichiers : `backend/migrations/<base>/*.js`
 - Changelog Mongo : collection `changelog` dans la base concernée
 - Échec d’une migration → le process refuse de démarrer
 

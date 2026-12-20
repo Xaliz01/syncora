@@ -1,13 +1,13 @@
+import type { UserSessionRecord } from "../../ports/driven/user-session.record";
 import type { UserSessionResponse } from "@planwise/shared";
-import type { UserSessionDocument } from "../../driven/persistence/user-session.schema";
 import { deriveSessionDeviceClass } from "../session-label";
 
 export function toUserSessionResponse(
-  doc: UserSessionDocument,
+  doc: UserSessionRecord,
   currentSessionId: string,
 ): UserSessionResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     sessionId: doc.sessionId,
     label: doc.label,
     deviceClass: doc.deviceClass ?? deriveSessionDeviceClass(doc.userAgent),

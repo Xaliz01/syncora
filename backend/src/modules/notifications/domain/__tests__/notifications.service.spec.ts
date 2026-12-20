@@ -1,29 +1,24 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { getModelToken } from "@nestjs/mongoose";
 import { NotFoundException } from "@nestjs/common";
 import { NotificationsService } from "../notifications.service";
 import { AbstractNotificationsService } from "../../ports/driving/notifications.service.port";
-
-const updateChain = (result: Record<string, unknown> = { matchedCount: 1, modifiedCount: 1 }) => {
-  const p = Promise.resolve(result);
-  return {
-    exec: jest.fn().mockImplementation(() => p),
-    then: (fn?: (v: unknown) => unknown) => p.then(fn),
-  };
-};
+import { AbstractNotificationRepository } from "../../ports/driven/notification.repository.port";
+import type { NotificationRecord } from "../../ports/driven/notification.record";
 
 describe("NotificationsService", () => {
   let service: NotificationsService;
-  let mockNotificationModel: {
+  let notifications: {
     insertMany: jest.Mock;
     find: jest.Mock;
     findOneAndUpdate: jest.Mock;
     updateMany: jest.Mock;
-    countDocuments: jest.Mock;
+    count: jest.Mock;
   };
 
-  const mockNotificationDoc = (overrides: Record<string, unknown> = {}) => ({
-    _id: { toString: () => "notif-123" },
+  const mockNotificationDoc = (
+    overrides: Partial<NotificationRecord> = {},
+  ): NotificationRecord => ({
+    id: "notif-123",
     organizationId: "org-1",
     userId: "user-1",
     actorId: "actor-1",
@@ -33,31 +28,23 @@ describe("NotificationsService", () => {
     entityLabel: "Entity Label",
     action: "created",
     read: false,
-    get: jest.fn((key: string) => (key === "createdAt" ? new Date("2025-01-01") : undefined)),
+    createdAt: new Date("2025-01-01"),
     ...overrides,
   });
 
   beforeEach(async () => {
-    const execMock = jest.fn();
-    const findChain = {
-      sort: jest.fn().mockReturnValue({ limit: jest.fn().mockReturnValue({ exec: execMock }) }),
-    };
-
-    mockNotificationModel = {
+    notifications = {
       insertMany: jest.fn(),
-      find: jest.fn().mockReturnValue(findChain),
-      findOneAndUpdate: jest.fn().mockReturnValue({ exec: execMock }),
-      updateMany: jest.fn().mockImplementation(() => updateChain()),
-      countDocuments: jest.fn().mockResolvedValue(0),
+      find: jest.fn(),
+      findOneAndUpdate: jest.fn(),
+      updateMany: jest.fn(),
+      count: jest.fn().mockResolvedValue(0),
     };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         { provide: AbstractNotificationsService, useClass: NotificationsService },
-        {
-          provide: getModelToken("Notification", "notifications"),
-          useValue: mockNotificationModel,
-        },
+        { provide: AbstractNotificationRepository, useValue: notifications },
       ],
     }).compile();
 
@@ -82,12 +69,11 @@ describe("NotificationsService", () => {
     };
 
     it("should filter out actorId from recipients", async () => {
-      const doc = mockNotificationDoc({ userId: "user-2" });
-      mockNotificationModel.insertMany.mockResolvedValue([doc]);
+      notifications.insertMany.mockResolvedValue([mockNotificationDoc({ userId: "user-2" })]);
 
       const result = await service.createForOrganization(body, ["actor-1", "user-2"]);
 
-      expect(mockNotificationModel.insertMany).toHaveBeenCalledWith([
+      expect(notifications.insertMany).toHaveBeenCalledWith([
         expect.objectContaining({ userId: "user-2" }),
       ]);
       expect(result).toHaveLength(1);
@@ -97,20 +83,19 @@ describe("NotificationsService", () => {
     it("should return empty array if all users are the actor", async () => {
       const result = await service.createForOrganization(body, ["actor-1"]);
 
-      expect(mockNotificationModel.insertMany).not.toHaveBeenCalled();
+      expect(notifications.insertMany).not.toHaveBeenCalled();
       expect(result).toEqual([]);
     });
 
     it("should create notifications for multiple users", async () => {
-      const docs = [
-        mockNotificationDoc({ _id: { toString: () => "notif-1" }, userId: "user-2" }),
-        mockNotificationDoc({ _id: { toString: () => "notif-2" }, userId: "user-3" }),
-      ];
-      mockNotificationModel.insertMany.mockResolvedValue(docs);
+      notifications.insertMany.mockResolvedValue([
+        mockNotificationDoc({ id: "notif-1", userId: "user-2" }),
+        mockNotificationDoc({ id: "notif-2", userId: "user-3" }),
+      ]);
 
       const result = await service.createForOrganization(body, ["user-2", "user-3"]);
 
-      expect(mockNotificationModel.insertMany).toHaveBeenCalledWith([
+      expect(notifications.insertMany).toHaveBeenCalledWith([
         expect.objectContaining({ userId: "user-2", read: false }),
         expect.objectContaining({ userId: "user-3", read: false }),
       ]);
@@ -120,26 +105,20 @@ describe("NotificationsService", () => {
 
   describe("markAsRead", () => {
     it("should mark notification as read", async () => {
-      const doc = mockNotificationDoc({ read: true });
-      mockNotificationModel.findOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(doc),
-      });
+      notifications.findOneAndUpdate.mockResolvedValue(mockNotificationDoc({ read: true }));
 
       const result = await service.markAsRead("notif-123", "user-1");
 
-      expect(mockNotificationModel.findOneAndUpdate).toHaveBeenCalledWith(
+      expect(notifications.findOneAndUpdate).toHaveBeenCalledWith(
         { _id: "notif-123", userId: "user-1" },
         { $set: { read: true } },
-        { new: true },
       );
       expect(result.id).toBe("notif-123");
       expect(result.read).toBe(true);
     });
 
     it("should throw NotFoundException when not found", async () => {
-      mockNotificationModel.findOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      });
+      notifications.findOneAndUpdate.mockResolvedValue(null);
 
       await expect(service.markAsRead("non-existent", "user-1")).rejects.toThrow(NotFoundException);
     });
@@ -147,11 +126,11 @@ describe("NotificationsService", () => {
 
   describe("markAllAsRead", () => {
     it("should update all unread notifications", async () => {
-      mockNotificationModel.updateMany.mockImplementation(() => updateChain({ modifiedCount: 5 }));
+      notifications.updateMany.mockResolvedValue({ modifiedCount: 5 });
 
       const result = await service.markAllAsRead("user-1", "org-1");
 
-      expect(mockNotificationModel.updateMany).toHaveBeenCalledWith(
+      expect(notifications.updateMany).toHaveBeenCalledWith(
         { userId: "user-1", organizationId: "org-1", read: false },
         { $set: { read: true } },
       );
@@ -161,11 +140,11 @@ describe("NotificationsService", () => {
 
   describe("getUnreadCount", () => {
     it("should return count", async () => {
-      mockNotificationModel.countDocuments.mockResolvedValue(7);
+      notifications.count.mockResolvedValue(7);
 
       const result = await service.getUnreadCount("user-1", "org-1");
 
-      expect(mockNotificationModel.countDocuments).toHaveBeenCalledWith({
+      expect(notifications.count).toHaveBeenCalledWith({
         userId: "user-1",
         organizationId: "org-1",
         read: false,

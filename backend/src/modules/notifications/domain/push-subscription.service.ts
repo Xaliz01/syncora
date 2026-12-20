@@ -1,21 +1,16 @@
 import { Injectable, Logger } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import * as webpush from "web-push";
 import type { PushSubscriptionResponse } from "@planwise/shared";
-import type { PushSubscriptionDocument } from "../driven/persistence/push-subscription.schema";
 import { AbstractPushSubscriptionService } from "../ports/driving/push-subscription.service.port";
 import { toPushSubscriptionResponse } from "./mappers/push-subscription.mapper";
+import { AbstractPushSubscriptionRepository } from "../ports/driven/push-subscription.repository.port";
 
 @Injectable()
 export class PushSubscriptionService extends AbstractPushSubscriptionService {
   private readonly logger = new Logger(PushSubscriptionService.name);
   private readonly vapidConfigured: boolean;
 
-  constructor(
-    @InjectModel("PushSubscription", "notifications")
-    private readonly subscriptionModel: Model<PushSubscriptionDocument>,
-  ) {
+  constructor(private readonly subscriptions: AbstractPushSubscriptionRepository) {
     super();
     const publicKey = process.env.VAPID_PUBLIC_KEY;
     const privateKey = process.env.VAPID_PRIVATE_KEY;
@@ -37,23 +32,21 @@ export class PushSubscriptionService extends AbstractPushSubscriptionService {
     p256dh: string,
     auth: string,
   ): Promise<PushSubscriptionResponse> {
-    const doc = await this.subscriptionModel
-      .findOneAndUpdate(
-        { endpoint },
-        { $set: { userId, organizationId, p256dh, auth } },
-        { new: true, upsert: true },
-      )
-      .exec();
+    const doc = await this.subscriptions.findOneAndUpdate(
+      { endpoint },
+      { $set: { userId, organizationId, p256dh, auth } },
+      { upsert: true },
+    );
     return toPushSubscriptionResponse(doc!);
   }
 
   async unregister(userId: string, endpoint: string): Promise<{ deleted: boolean }> {
-    const result = await this.subscriptionModel.deleteOne({ userId, endpoint }).exec();
-    return { deleted: result.deletedCount > 0 };
+    const deletedCount = await this.subscriptions.deleteOne({ userId, endpoint });
+    return { deleted: deletedCount > 0 };
   }
 
   async listForUser(userId: string, organizationId: string): Promise<PushSubscriptionResponse[]> {
-    const docs = await this.subscriptionModel.find({ userId, organizationId }).exec();
+    const docs = await this.subscriptions.find({ userId, organizationId });
     return docs.map((d) => toPushSubscriptionResponse(d));
   }
 
@@ -67,7 +60,7 @@ export class PushSubscriptionService extends AbstractPushSubscriptionService {
       return { sent: 0, failed: 0 };
     }
 
-    const subscriptions = await this.subscriptionModel.find({ userId, organizationId }).exec();
+    const subscriptions = await this.subscriptions.find({ userId, organizationId });
 
     let sent = 0;
     let failed = 0;
@@ -101,7 +94,7 @@ export class PushSubscriptionService extends AbstractPushSubscriptionService {
     }
 
     if (staleEndpoints.length > 0) {
-      await this.subscriptionModel.deleteMany({ endpoint: { $in: staleEndpoints } }).exec();
+      await this.subscriptions.deleteMany({ endpoint: { $in: staleEndpoints } });
       this.logger.log(`Cleaned ${staleEndpoints.length} stale push subscriptions`);
     }
 

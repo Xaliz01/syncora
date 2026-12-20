@@ -1,6 +1,4 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model, Types } from "mongoose";
 import { v4 as uuidv4 } from "uuid";
 import type {
   DocumentEntityType,
@@ -13,16 +11,15 @@ import {
   isStorageQuotaExceeded,
   MAX_DOCUMENT_FILE_SIZE_BYTES,
 } from "@planwise/shared";
-import type { DocumentRecord } from "../driven/persistence/document.schema";
 import { AbstractStorageProvider } from "../../../shared/driven/storage/storage.port";
 import { AbstractDocumentsService, UploadParams } from "../ports/driving/documents.service.port";
+import { AbstractDocumentRepository } from "../ports/driven/document.repository.port";
 import { toDocumentResponse } from "./mappers/document.mapper";
 
 @Injectable()
 export class DocumentsService extends AbstractDocumentsService {
   constructor(
-    @InjectModel("DocumentRecord", "documents")
-    private readonly documentModel: Model<DocumentRecord>,
+    private readonly documents: AbstractDocumentRepository,
     private readonly storage: AbstractStorageProvider,
   ) {
     super();
@@ -54,7 +51,7 @@ export class DocumentsService extends AbstractDocumentsService {
 
     await this.storage.upload(storageKey, params.buffer, params.mimeType);
 
-    const doc = await this.documentModel.create({
+    const doc = await this.documents.create({
       organizationId: params.organizationId,
       entityType: params.entityType,
       entityId: params.entityId,
@@ -73,10 +70,10 @@ export class DocumentsService extends AbstractDocumentsService {
     entityType: DocumentEntityType,
     entityId: string,
   ): Promise<DocumentResponse[]> {
-    const docs = await this.documentModel
-      .find({ organizationId, entityType, entityId, ...activeDocumentFilter })
-      .sort({ createdAt: -1 })
-      .exec();
+    const docs = await this.documents.find(
+      { organizationId, entityType, entityId, ...activeDocumentFilter },
+      { sort: { createdAt: -1 } },
+    );
     return docs.map((doc) => toDocumentResponse(doc));
   }
 
@@ -102,41 +99,43 @@ export class DocumentsService extends AbstractDocumentsService {
   ): Promise<DocumentResponse | null> {
     const normalizedKey = storageKey.trim();
     if (!normalizedKey) return null;
-    const doc = await this.documentModel
-      .findOne({ organizationId, storageKey: normalizedKey, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.documents.findOne({
+      organizationId,
+      storageKey: normalizedKey,
+      ...activeDocumentFilter,
+    });
     return doc ? toDocumentResponse(doc) : null;
   }
 
   private async findActiveRecord(organizationId: string, documentId: string) {
-    if (!Types.ObjectId.isValid(documentId)) return null;
-    return this.documentModel
-      .findOne({ _id: documentId, organizationId, ...activeDocumentFilter })
-      .exec();
+    if (!this.documents.isValidId(documentId)) return null;
+    return this.documents.findOne({
+      _id: documentId,
+      organizationId,
+      ...activeDocumentFilter,
+    });
   }
 
   async deleteDocument(organizationId: string, documentId: string): Promise<{ deleted: true }> {
-    const doc = await this.documentModel
-      .findOne({ _id: documentId, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.documents.findOne({
+      _id: documentId,
+      organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) {
       throw new NotFoundException("Document introuvable");
     }
     await this.storage.delete(doc.storageKey);
     doc.deletedAt = new Date();
-    await doc.save();
+    await this.documents.save(doc);
     return { deleted: true };
   }
 
   private async sumActiveStorageBytes(organizationId: string): Promise<number> {
-    const rows = await this.documentModel
-      .aggregate<{
-        total: number;
-      }>([
-        { $match: { organizationId, ...activeDocumentFilter } },
-        { $group: { _id: null, total: { $sum: "$size" } } },
-      ])
-      .exec();
+    const rows = await this.documents.aggregate<{ total: number }>([
+      { $match: { organizationId, ...activeDocumentFilter } },
+      { $group: { _id: null, total: { $sum: "$size" } } },
+    ]);
     return rows[0]?.total ?? 0;
   }
 }

@@ -64,3 +64,7 @@ export function httpControllers<T>(controllers: T[]): T[] {
 export function whenWorkerCrons<T>(providers: T[]): T[] {
   return runsWorkerCrons() ? providers : [];
 }
+
+export function whenNotificationCrons<T>(providers: T[]): T[] {
+  return runsNotificationCrons() ? providers : [];
+}

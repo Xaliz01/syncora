@@ -1,25 +1,22 @@
 import { Injectable } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import type { Model } from "mongoose";
 import type { CronRunResponse, CronRunStats, CronRunsListResponse } from "@planwise/shared";
-import type { CronRunDocument } from "../driven/persistence/cron-run.schema";
+import { AbstractCronRunRepository } from "../ports/driven/cron-run.repository.port";
+import type { CronRunRecord } from "../ports/driven/cron-run.record";
 
 @Injectable()
 export class CronRunRecorder {
   private readonly serviceName = "worker";
 
-  constructor(
-    @InjectModel("CronRun", "organizations") private readonly cronRunModel: Model<CronRunDocument>,
-  ) {}
+  constructor(private readonly cronRuns: AbstractCronRunRepository) {}
 
   async start(jobKey: string): Promise<string> {
-    const doc = await this.cronRunModel.create({
+    const doc = await this.cronRuns.create({
       jobKey,
       service: this.serviceName,
       status: "running",
       startedAt: new Date(),
     });
-    return doc._id.toString();
+    return doc.id;
   }
 
   async finish(
@@ -31,14 +28,14 @@ export class CronRunRecorder {
     },
   ): Promise<void> {
     const finishedAt = new Date();
-    const doc = await this.cronRunModel.findById(runId).exec();
+    const doc = await this.cronRuns.findById(runId);
     if (!doc) return;
     doc.status = outcome.status;
     doc.finishedAt = finishedAt;
     doc.durationMs = Math.max(0, finishedAt.getTime() - doc.startedAt.getTime());
     if (outcome.stats) doc.stats = outcome.stats;
     if (outcome.errorMessage) doc.errorMessage = outcome.errorMessage.slice(0, 2000);
-    await doc.save();
+    await this.cronRuns.save(doc);
   }
 
   async list(filters?: {
@@ -52,8 +49,8 @@ export class CronRunRecorder {
     if (filters?.jobKey?.trim()) query.jobKey = filters.jobKey.trim();
 
     const [total, docs] = await Promise.all([
-      this.cronRunModel.countDocuments(query).exec(),
-      this.cronRunModel.find(query).sort({ startedAt: -1 }).skip(offset).limit(limit).exec(),
+      this.cronRuns.count(query),
+      this.cronRuns.find(query, { sort: { startedAt: -1 }, skip: offset, limit: limit }),
     ]);
 
     return {
@@ -63,13 +60,13 @@ export class CronRunRecorder {
   }
 
   async getLatest(jobKey: string): Promise<CronRunResponse | null> {
-    const doc = await this.cronRunModel.findOne({ jobKey }).sort({ startedAt: -1 }).exec();
+    const doc = await this.cronRuns.findOne({ jobKey });
     return doc ? this.toResponse(doc) : null;
   }
 
-  private toResponse(doc: CronRunDocument): CronRunResponse {
+  private toResponse(doc: CronRunRecord): CronRunResponse {
     return {
-      id: doc._id.toString(),
+      id: doc.id,
       jobKey: doc.jobKey,
       service: doc.service,
       status: doc.status,

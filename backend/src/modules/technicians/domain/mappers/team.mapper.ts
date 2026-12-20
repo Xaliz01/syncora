@@ -1,9 +1,9 @@
+import type { TeamRecord } from "../../ports/driven/team.record";
 import type { TeamResponse, TeamStatus } from "@planwise/shared";
-import type { TeamDocument } from "../../driven/persistence/team.schema";
 
-export function toTeamResponse(doc: TeamDocument, agenceName?: string): TeamResponse {
+export function toTeamResponse(doc: TeamRecord, agenceName?: string): TeamResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     name: doc.name,
     agenceId: doc.agenceId,
@@ -11,8 +11,8 @@ export function toTeamResponse(doc: TeamDocument, agenceName?: string): TeamResp
     technicianIds: doc.technicianIds,
     status: doc.status as TeamStatus,
     calendarColor: doc.calendarColor,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

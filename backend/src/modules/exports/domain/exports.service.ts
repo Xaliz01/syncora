@@ -51,7 +51,6 @@ import {
 import PDFDocument from "pdfkit";
 import ExcelJS from "exceljs";
 import { AbstractExportsService, type ExportResult } from "../ports/driving/exports.service.port";
-import { SERVICE_URLS } from "../../../shared/driving/http/service-urls.config";
 
 /** Aligné sur la suggestion d’équipe front (vol d’oiseau → route approx.). */
 const ROAD_FACTOR = 1.18;
@@ -96,7 +95,7 @@ export class ExportsService extends AbstractExportsService {
   // ── Case summary PDF ──
 
   async exportCaseSummaryPdf(organizationId: string, caseId: string): Promise<ExportResult> {
-    const caseData = await this.callService<CaseResponse>(SERVICE_URLS.cases, `/cases/${caseId}`, {
+    const caseData = await this.callService<CaseResponse>("cases", `/cases/${caseId}`, {
       organizationId,
     });
 
@@ -104,7 +103,7 @@ export class ExportsService extends AbstractExportsService {
     if (caseData.customerId) {
       try {
         customer = await this.callService<CustomerResponse>(
-          SERVICE_URLS.customers,
+          "customers",
           `/customers/${caseData.customerId}`,
           { organizationId },
         );
@@ -114,7 +113,7 @@ export class ExportsService extends AbstractExportsService {
     }
 
     const interventions = await this.fetchAllPaginated<InterventionResponse>(
-      SERVICE_URLS.cases,
+      "cases",
       "/interventions",
       "interventions",
       { organizationId, caseId },
@@ -158,7 +157,7 @@ export class ExportsService extends AbstractExportsService {
     if (filters?.orderGiverId) query.orderGiverId = filters.orderGiverId;
 
     let cases = await this.fetchAllPaginated<CaseSummaryResponse>(
-      SERVICE_URLS.cases,
+      "cases",
       "/cases",
       "cases",
       query,
@@ -196,7 +195,7 @@ export class ExportsService extends AbstractExportsService {
   // ── Users list ──
 
   async exportUsersList(organizationId: string, format: ExportFormat): Promise<ExportResult> {
-    const users = await this.callService<UserResponse[]>(SERVICE_URLS.users, "/users", {
+    const users = await this.callService<UserResponse[]>("users", "/users", {
       organizationId,
     });
 
@@ -230,7 +229,7 @@ export class ExportsService extends AbstractExportsService {
     if (filters?.kind) query.kind = filters.kind;
 
     const customers = await this.fetchAllPaginated<CustomerResponse>(
-      SERVICE_URLS.customers,
+      "customers",
       "/customers",
       "customers",
       query,
@@ -278,7 +277,7 @@ export class ExportsService extends AbstractExportsService {
     if (filters?.typeId) query.typeId = filters.typeId;
 
     let interventions = await this.fetchAllPaginated<InterventionResponse>(
-      SERVICE_URLS.cases,
+      "cases",
       "/interventions",
       "interventions",
       query,
@@ -325,10 +324,10 @@ export class ExportsService extends AbstractExportsService {
   ): Promise<ExportResult> {
     const period = this.requireReportingPeriod(filters);
     const [technicians, teams] = await Promise.all([
-      this.callService<TechnicianResponse[]>(SERVICE_URLS.technicians, "/technicians", {
+      this.callService<TechnicianResponse[]>("technicians", "/technicians", {
         organizationId,
       }),
-      this.callService<TeamResponse[]>(SERVICE_URLS.technicians, "/teams", {
+      this.callService<TeamResponse[]>("technicians", "/teams", {
         organizationId,
       }).catch(() => [] as TeamResponse[]),
     ]);
@@ -339,7 +338,7 @@ export class ExportsService extends AbstractExportsService {
     };
 
     const interventions = await this.fetchAllPaginated<InterventionResponse>(
-      SERVICE_URLS.cases,
+      "cases",
       "/interventions",
       "interventions",
       query,
@@ -476,7 +475,7 @@ export class ExportsService extends AbstractExportsService {
     };
     if (params.userProfileId) query.userProfileId = params.userProfileId;
     const cases = await this.callService<DashboardTodoCaseItem[]>(
-      SERVICE_URLS.cases,
+      "cases",
       "/dashboard/todo-cases",
       query,
     );
@@ -525,7 +524,7 @@ export class ExportsService extends AbstractExportsService {
     }
 
     const invoices = await this.fetchAllPaginated<OrganizationInvoiceSyncItem>(
-      SERVICE_URLS.integrations,
+      "integrations",
       "/integrations/invoice-syncs",
       "invoices",
       query,
@@ -573,7 +572,7 @@ export class ExportsService extends AbstractExportsService {
     const orderGiverId = filters?.orderGiverId?.trim();
     if (!customerId && !orderGiverId) return undefined;
 
-    const result = await this.callService<{ ids: string[] }>(SERVICE_URLS.cases, "/cases/ids", {
+    const result = await this.callService<{ ids: string[] }>("cases", "/cases/ids", {
       organizationId,
       ...(customerId ? { customerId } : {}),
       ...(orderGiverId ? { orderGiverId } : {}),
@@ -591,13 +590,9 @@ export class ExportsService extends AbstractExportsService {
     const caseEntries = await Promise.all(
       caseIds.map(async (caseId) => {
         try {
-          const caseData = await this.callService<CaseResponse>(
-            SERVICE_URLS.cases,
-            `/cases/${caseId}`,
-            {
-              organizationId,
-            },
-          );
+          const caseData = await this.callService<CaseResponse>("cases", `/cases/${caseId}`, {
+            organizationId,
+          });
           return [caseId, caseData] as const;
         } catch {
           return null;
@@ -624,7 +619,7 @@ export class ExportsService extends AbstractExportsService {
     if (uniqueCustomerIds.length > 0) {
       try {
         const customersPage = await this.callService<CustomersListResponse>(
-          SERVICE_URLS.customers,
+          "customers",
           "/customers",
           {
             organizationId,
@@ -645,7 +640,7 @@ export class ExportsService extends AbstractExportsService {
       try {
         const orderGiversPage = await this.callService<{
           orderGivers: Array<{ id: string; displayName: string }>;
-        }>(SERVICE_URLS.customers, "/order-givers", {
+        }>("customers", "/order-givers", {
           organizationId,
           ids: uniqueOrderGiverIds.join(","),
           limit: String(Math.min(uniqueOrderGiverIds.length, 200)),
@@ -700,7 +695,7 @@ export class ExportsService extends AbstractExportsService {
     if (customerIds.length > 0) {
       try {
         const customersPage = await this.callService<CustomersListResponse>(
-          SERVICE_URLS.customers,
+          "customers",
           "/customers",
           {
             organizationId,
@@ -725,7 +720,7 @@ export class ExportsService extends AbstractExportsService {
             displayName: string;
             kind: CustomerResponse["kind"];
           }>;
-        }>(SERVICE_URLS.customers, "/order-givers", {
+        }>("customers", "/order-givers", {
           organizationId,
           ids: orderGiverIds.join(","),
           limit: String(Math.min(Math.max(orderGiverIds.length, 1), 200)),
@@ -820,13 +815,13 @@ export class ExportsService extends AbstractExportsService {
     userNameById: Map<string, string>;
   }> {
     const [technicians, teams, users] = await Promise.all([
-      this.callService<TechnicianResponse[]>(SERVICE_URLS.technicians, "/technicians", {
+      this.callService<TechnicianResponse[]>("technicians", "/technicians", {
         organizationId,
       }).catch(() => [] as TechnicianResponse[]),
-      this.callService<TeamResponse[]>(SERVICE_URLS.technicians, "/teams", {
+      this.callService<TeamResponse[]>("technicians", "/teams", {
         organizationId,
       }).catch(() => [] as TeamResponse[]),
-      this.callService<UserResponse[]>(SERVICE_URLS.users, "/users", { organizationId }).catch(
+      this.callService<UserResponse[]>("users", "/users", { organizationId }).catch(
         () => [] as UserResponse[],
       ),
     ]);
@@ -907,7 +902,7 @@ export class ExportsService extends AbstractExportsService {
     if (filters?.orderGiverId) query.orderGiverId = filters.orderGiverId;
 
     let cases = await this.fetchAllPaginated<CaseSummaryResponse>(
-      SERVICE_URLS.cases,
+      "cases",
       "/cases",
       "cases",
       query,
@@ -975,7 +970,7 @@ export class ExportsService extends AbstractExportsService {
     if (filters?.typeId) query.typeId = filters.typeId;
 
     let interventions = await this.fetchAllPaginated<InterventionResponse>(
-      SERVICE_URLS.cases,
+      "cases",
       "/interventions",
       "interventions",
       query,
@@ -1040,15 +1035,15 @@ export class ExportsService extends AbstractExportsService {
   ): Promise<ReportPreviewResponse> {
     const period = this.requireReportingPeriod(filters);
     const [technicians, teams] = await Promise.all([
-      this.callService<TechnicianResponse[]>(SERVICE_URLS.technicians, "/technicians", {
+      this.callService<TechnicianResponse[]>("technicians", "/technicians", {
         organizationId,
       }),
-      this.callService<TeamResponse[]>(SERVICE_URLS.technicians, "/teams", {
+      this.callService<TeamResponse[]>("technicians", "/teams", {
         organizationId,
       }).catch(() => [] as TeamResponse[]),
     ]);
     const interventions = await this.fetchAllPaginated<InterventionResponse>(
-      SERVICE_URLS.cases,
+      "cases",
       "/interventions",
       "interventions",
       { organizationId, ...this.toServiceDateRange(period) },
@@ -1172,7 +1167,7 @@ export class ExportsService extends AbstractExportsService {
     },
   ): Promise<MileageRow[]> {
     const interventions = await this.fetchAllPaginated<InterventionResponse>(
-      SERVICE_URLS.cases,
+      "cases",
       "/interventions",
       "interventions",
       { organizationId, ...this.toServiceDateRange(period) },
@@ -1182,10 +1177,10 @@ export class ExportsService extends AbstractExportsService {
     const completed = interventions.filter((i) => i.status === "completed");
 
     const [teams, agences] = await Promise.all([
-      this.callService<TeamResponse[]>(SERVICE_URLS.technicians, "/teams", {
+      this.callService<TeamResponse[]>("technicians", "/teams", {
         organizationId,
       }).catch(() => [] as TeamResponse[]),
-      this.callService<AgenceResponse[]>(SERVICE_URLS.technicians, "/agences", {
+      this.callService<AgenceResponse[]>("technicians", "/agences", {
         organizationId,
       }).catch(() => [] as AgenceResponse[]),
     ]);
@@ -1212,7 +1207,7 @@ export class ExportsService extends AbstractExportsService {
 
     if (filters.groupBy === "technician") {
       const technicians = await this.callService<TechnicianResponse[]>(
-        SERVICE_URLS.technicians,
+        "technicians",
         "/technicians",
         { organizationId },
       ).catch(() => [] as TechnicianResponse[]);
@@ -1331,7 +1326,7 @@ export class ExportsService extends AbstractExportsService {
     let caseData = ctx.caseCache.get(caseId);
     if (caseData === undefined) {
       try {
-        caseData = await this.callService<CaseResponse>(SERVICE_URLS.cases, `/cases/${caseId}`, {
+        caseData = await this.callService<CaseResponse>("cases", `/cases/${caseId}`, {
           organizationId,
         });
       } catch {
@@ -1353,7 +1348,7 @@ export class ExportsService extends AbstractExportsService {
     if (customer === undefined) {
       try {
         customer = await this.callService<CustomerResponse>(
-          SERVICE_URLS.customers,
+          "customers",
           `/customers/${customerId}`,
           { organizationId },
         );
@@ -1420,7 +1415,7 @@ export class ExportsService extends AbstractExportsService {
     if (filters?.search) query.search = filters.search;
     if (filters?.kind) query.kind = filters.kind;
     const customers = await this.fetchAllPaginated<CustomerResponse>(
-      SERVICE_URLS.customers,
+      "customers",
       "/customers",
       "customers",
       query,
@@ -1455,7 +1450,7 @@ export class ExportsService extends AbstractExportsService {
   }
 
   private async previewUsersList(organizationId: string): Promise<ReportPreviewResponse> {
-    const users = await this.callService<UserResponse[]>(SERVICE_URLS.users, "/users", {
+    const users = await this.callService<UserResponse[]>("users", "/users", {
       organizationId,
     });
     const columns = [
@@ -1519,7 +1514,7 @@ export class ExportsService extends AbstractExportsService {
     }
 
     const invoices = await this.fetchAllPaginated<OrganizationInvoiceSyncItem>(
-      SERVICE_URLS.integrations,
+      "integrations",
       "/integrations/invoice-syncs",
       "invoices",
       query,
@@ -1532,13 +1527,9 @@ export class ExportsService extends AbstractExportsService {
     await Promise.all(
       caseIds.map(async (caseId) => {
         try {
-          const caseData = await this.callService<CaseResponse>(
-            SERVICE_URLS.cases,
-            `/cases/${caseId}`,
-            {
-              organizationId,
-            },
-          );
+          const caseData = await this.callService<CaseResponse>("cases", `/cases/${caseId}`, {
+            organizationId,
+          });
           caseCustomer.set(caseId, {
             customerId: caseData.customerId,
             title: caseData.title,
@@ -1603,26 +1594,21 @@ export class ExportsService extends AbstractExportsService {
 
     const [casesResult, interventionsResult, techniciansResult, customersResult] =
       await Promise.allSettled([
-        this.fetchAllPaginated<CaseSummaryResponse>(SERVICE_URLS.cases, "/cases", "cases", {
+        this.fetchAllPaginated<CaseSummaryResponse>("cases", "/cases", "cases", {
           organizationId,
         }),
         this.fetchAllPaginated<InterventionResponse>(
-          SERVICE_URLS.cases,
+          "cases",
           "/interventions",
           "interventions",
           interventionQuery,
         ),
-        this.callService<TechnicianResponse[]>(SERVICE_URLS.technicians, "/technicians", {
+        this.callService<TechnicianResponse[]>("technicians", "/technicians", {
           organizationId,
         }),
-        this.fetchAllPaginated<CustomerResponse>(
-          SERVICE_URLS.customers,
-          "/customers",
-          "customers",
-          {
-            organizationId,
-          },
-        ),
+        this.fetchAllPaginated<CustomerResponse>("customers", "/customers", "customers", {
+          organizationId,
+        }),
       ]);
 
     const allCases = casesResult.status === "fulfilled" ? casesResult.value : [];

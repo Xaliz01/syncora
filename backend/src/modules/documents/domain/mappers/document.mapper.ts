@@ -1,9 +1,9 @@
 import type { DocumentEntityType, DocumentResponse } from "@planwise/shared";
-import type { DocumentRecord } from "../../driven/persistence/document.schema";
+import type { StoredDocumentRecord } from "../../ports/driven/document.record";
 
-export function toDocumentResponse(doc: DocumentRecord): DocumentResponse {
+export function toDocumentResponse(doc: StoredDocumentRecord): DocumentResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     entityType: doc.entityType as DocumentEntityType,
     entityId: doc.entityId,
@@ -12,6 +12,6 @@ export function toDocumentResponse(doc: DocumentRecord): DocumentResponse {
     size: doc.size,
     storageKey: doc.storageKey,
     uploadedBy: doc.uploadedBy,
-    createdAt: doc.get("createdAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString() ?? "",
   };
 }

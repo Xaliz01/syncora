@@ -1,6 +1,4 @@
 import { Inject, Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model, Types } from "mongoose";
 import {
   activeDocumentFilter,
   buildCaseDisplayTitle,
@@ -14,37 +12,30 @@ import {
   type UpdateCaseBody,
   type UpdateTodoBody,
 } from "@planwise/shared";
-import type { CaseTemplateDocument } from "../driven/persistence/case-template.schema";
-import type { CaseDocument } from "../driven/persistence/case.schema";
-import type { InterventionDocument } from "../driven/persistence/intervention.schema";
-import type { InterventionTypeDocument } from "../driven/persistence/intervention-type.schema";
-import type { CaseHistoryDocument } from "../driven/persistence/case-history.schema";
-import type { CommentDocument } from "../driven/persistence/comment.schema";
-import type { QuoteDocument } from "../driven/persistence/quote.schema";
 import { AbstractCasesService } from "../ports/driving/cases.service.port";
 import { AbstractInterventionsService } from "../ports/driving/interventions.service.port";
 import { AbstractCaseTemplatesService } from "../ports/driving/case-templates.service.port";
 import { toCaseResponse, toCaseSummary } from "./mappers/case.mapper";
 import { isDuplicateKeyError } from "./utils";
-import { generateCaseNumber } from "./utils/case-number.utils";
+import { AbstractCaseTemplateRepository } from "../ports/driven/case-template.repository.port";
+import { AbstractCaseRepository } from "../ports/driven/case.repository.port";
+import { AbstractInterventionRepository } from "../ports/driven/intervention.repository.port";
+import { AbstractInterventionTypeRepository } from "../ports/driven/intervention-type.repository.port";
+import { AbstractCaseHistoryRepository } from "../ports/driven/case-history.repository.port";
+import { AbstractCommentRepository } from "../ports/driven/comment.repository.port";
+import { AbstractQuoteRepository } from "../ports/driven/quote.repository.port";
+import type { CaseRecord } from "../ports/driven/case.record";
 
 @Injectable()
 export class CasesService extends AbstractCasesService {
   constructor(
-    @InjectModel("CaseTemplate", "cases")
-    private readonly templateModel: Model<CaseTemplateDocument>,
-    @InjectModel("Case", "cases")
-    private readonly caseModel: Model<CaseDocument>,
-    @InjectModel("Intervention", "cases")
-    private readonly interventionModel: Model<InterventionDocument>,
-    @InjectModel("InterventionType", "cases")
-    private readonly interventionTypeModel: Model<InterventionTypeDocument>,
-    @InjectModel("CaseHistory", "cases")
-    private readonly caseHistoryModel: Model<CaseHistoryDocument>,
-    @InjectModel("Comment", "cases")
-    private readonly commentModel: Model<CommentDocument>,
-    @InjectModel("Quote", "cases")
-    private readonly quoteModel: Model<QuoteDocument>,
+    private readonly templates: AbstractCaseTemplateRepository,
+    private readonly cases: AbstractCaseRepository,
+    private readonly interventions: AbstractInterventionRepository,
+    private readonly interventionTypes: AbstractInterventionTypeRepository,
+    private readonly caseHistorys: AbstractCaseHistoryRepository,
+    private readonly comments: AbstractCommentRepository,
+    private readonly quotes: AbstractQuoteRepository,
     @Inject(AbstractInterventionsService)
     private readonly interventionsService: AbstractInterventionsService,
     @Inject(AbstractCaseTemplatesService)
@@ -54,24 +45,22 @@ export class CasesService extends AbstractCasesService {
   }
 
   async createCase(body: CreateCaseBody): Promise<CaseResponse> {
-    let steps: CaseDocument["steps"] = [];
+    let steps: CaseRecord["steps"] = [];
 
     if (body.templateId) {
-      const template = await this.templateModel
-        .findOne({
-          _id: body.templateId,
-          organizationId: body.organizationId,
-          ...activeDocumentFilter,
-        })
-        .exec();
+      const template = await this.templates.findOne({
+        _id: body.templateId,
+        organizationId: body.organizationId,
+        ...activeDocumentFilter,
+      });
       if (!template) throw new NotFoundException("Case template not found");
       steps = template.steps.map((s) => ({
-        id: new Types.ObjectId().toHexString(),
+        id: this.cases.newId(),
         name: s.name,
         description: s.description,
         order: s.order,
         todos: (s.todos ?? []).map((t) => ({
-          id: new Types.ObjectId().toHexString(),
+          id: this.cases.newId(),
           label: t.label,
           description: t.description,
           status: "pending" as const,
@@ -83,8 +72,8 @@ export class CasesService extends AbstractCasesService {
     let lastError: unknown;
     for (let attempt = 0; attempt < 12; attempt += 1) {
       try {
-        const caseNumber = await generateCaseNumber(this.caseModel, body.organizationId);
-        const doc = await this.caseModel.create({
+        const caseNumber = await this.cases.allocateCaseNumber(body.organizationId);
+        const doc = await this.cases.create({
           organizationId: body.organizationId,
           templateId: body.templateId,
           customerId: body.customerId?.trim() || undefined,
@@ -166,8 +155,8 @@ export class CasesService extends AbstractCasesService {
     });
 
     const [total, docs] = await Promise.all([
-      this.caseModel.countDocuments(query).exec(),
-      this.caseModel.find(query).sort({ updatedAt: -1 }).skip(offset).limit(limit).exec(),
+      this.cases.count(query),
+      this.cases.find(query, { sort: { updatedAt: -1 }, skip: offset, limit: limit }),
     ]);
 
     return { cases: docs.map((d) => toCaseSummary(d)), total };
@@ -185,22 +174,22 @@ export class CasesService extends AbstractCasesService {
     if (customerId) query.customerId = customerId;
     if (orderGiverId) query.orderGiverId = orderGiverId;
 
-    const docs = await this.caseModel.find(query).select({ _id: 1 }).limit(1000).lean().exec();
-    return docs.map((d) => String(d._id));
+    const docs = await this.cases.find(query, { limit: 1000 });
+    return docs.map((d) => d.id);
   }
 
   async getCase(id: string, organizationId: string): Promise<CaseResponse> {
-    const doc = await this.caseModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.cases.findOne({ _id: id, organizationId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("Case not found");
     return toCaseResponse(doc);
   }
 
   async updateCase(id: string, body: UpdateCaseBody): Promise<CaseResponse> {
-    const existing = await this.caseModel
-      .findOne({ _id: id, organizationId: body.organizationId, ...activeDocumentFilter })
-      .exec();
+    const existing = await this.cases.findOne({
+      _id: id,
+      organizationId: body.organizationId,
+      ...activeDocumentFilter,
+    });
     if (!existing) throw new NotFoundException("Case not found");
 
     const setUpdate: Record<string, unknown> = {};
@@ -245,48 +234,42 @@ export class CasesService extends AbstractCasesService {
       mongoUpdate.$unset = { assigneeId: "", assigneeName: "" };
     }
 
-    const doc = await this.caseModel
-      .findOneAndUpdate(
-        { _id: id, organizationId: body.organizationId, ...activeDocumentFilter },
-        mongoUpdate,
-        { new: true },
-      )
-      .exec();
+    const doc = await this.cases.findOneAndUpdate(
+      { _id: id, organizationId: body.organizationId, ...activeDocumentFilter },
+      mongoUpdate,
+    );
     if (!doc) throw new NotFoundException("Case not found");
     return toCaseResponse(doc);
   }
 
   async deleteCase(id: string, organizationId: string): Promise<{ deleted: true }> {
     const now = new Date();
-    const result = await this.caseModel
-      .updateOne({ _id: id, organizationId, ...activeDocumentFilter }, { $set: { deletedAt: now } })
-      .exec();
+    const result = await this.cases.updateOne(
+      { _id: id, organizationId, ...activeDocumentFilter },
+      { $set: { deletedAt: now } },
+    );
     if (!result.matchedCount) throw new NotFoundException("Case not found");
-    await this.interventionModel
-      .updateMany(
-        { caseId: id, organizationId, ...activeDocumentFilter },
-        { $set: { deletedAt: now } },
-      )
-      .exec();
-    await this.commentModel
-      .updateMany(
-        { caseId: id, organizationId, ...activeDocumentFilter },
-        { $set: { deletedAt: now } },
-      )
-      .exec();
-    await this.quoteModel
-      .updateMany(
-        { caseId: id, organizationId, ...activeDocumentFilter },
-        { $set: { deletedAt: now } },
-      )
-      .exec();
+    await this.interventions.updateMany(
+      { caseId: id, organizationId, ...activeDocumentFilter },
+      { $set: { deletedAt: now } },
+    );
+    await this.comments.updateMany(
+      { caseId: id, organizationId, ...activeDocumentFilter },
+      { $set: { deletedAt: now } },
+    );
+    await this.quotes.updateMany(
+      { caseId: id, organizationId, ...activeDocumentFilter },
+      { $set: { deletedAt: now } },
+    );
     return { deleted: true };
   }
 
   async updateTodo(caseId: string, body: UpdateTodoBody): Promise<CaseResponse> {
-    const doc = await this.caseModel
-      .findOne({ _id: caseId, organizationId: body.organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.cases.findOne({
+      _id: caseId,
+      organizationId: body.organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Case not found");
 
     let found = false;
@@ -306,16 +289,13 @@ export class CasesService extends AbstractCasesService {
     if (!found) throw new NotFoundException("Todo not found");
 
     this.autoAdvanceStatus(doc);
-    await doc.save();
+    await this.cases.save(doc);
     return toCaseResponse(doc);
   }
 
   async purgeTestData(organizationId: string): Promise<{ purged: true }> {
-    const testCases = await this.caseModel
-      .find({ organizationId, isTestData: true })
-      .select("_id")
-      .exec();
-    const caseIds = testCases.map((c) => c._id.toString());
+    const testCases = await this.cases.find({ organizationId, isTestData: true });
+    const caseIds = testCases.map((c) => c.id);
     const interventionFilter: Record<string, unknown> = {
       organizationId,
       $or: [{ isTestData: true }],
@@ -323,15 +303,15 @@ export class CasesService extends AbstractCasesService {
     if (caseIds.length > 0) {
       (interventionFilter.$or as unknown[]).push({ caseId: { $in: caseIds } });
     }
-    await this.interventionModel.deleteMany(interventionFilter).exec();
+    await this.interventions.deleteMany(interventionFilter);
     if (caseIds.length > 0) {
-      await this.caseHistoryModel.deleteMany({ organizationId, caseId: { $in: caseIds } }).exec();
-      await this.commentModel.deleteMany({ organizationId, caseId: { $in: caseIds } }).exec();
+      await this.caseHistorys.deleteMany({ organizationId, caseId: { $in: caseIds } });
+      await this.comments.deleteMany({ organizationId, caseId: { $in: caseIds } });
     }
-    await this.commentModel.deleteMany({ organizationId, isTestData: true }).exec();
-    await this.caseModel.deleteMany({ organizationId, isTestData: true }).exec();
-    await this.templateModel.deleteMany({ organizationId, isTestData: true }).exec();
-    await this.interventionTypeModel.deleteMany({ organizationId, isTestData: true }).exec();
+    await this.comments.deleteMany({ organizationId, isTestData: true });
+    await this.cases.deleteMany({ organizationId, isTestData: true });
+    await this.templates.deleteMany({ organizationId, isTestData: true });
+    await this.interventionTypes.deleteMany({ organizationId, isTestData: true });
     return { purged: true };
   }
 
@@ -345,7 +325,7 @@ export class CasesService extends AbstractCasesService {
     return this.caseTemplatesService.getTemplate(id, organizationId);
   }
 
-  private autoAdvanceStatus(doc: CaseDocument): void {
+  private autoAdvanceStatus(doc: CaseRecord): void {
     const allTodos = doc.steps.flatMap((s) => s.todos);
     if (allTodos.length === 0) return;
 

@@ -1,6 +1,4 @@
 import { BadRequestException, Injectable } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import type {
   AnalyticsSurface,
   PlatformAnalyticsOverviewResponse,
@@ -15,8 +13,8 @@ import {
   isPlatformMetricsExcludedEmailDomain,
   platformMetricsAudienceEmailDomainFilter,
 } from "@planwise/shared";
-import type { PageViewDocument } from "../driven/persistence/page-view.schema";
 import { AbstractAnalyticsService } from "../ports/driving/analytics.service.port";
+import { AbstractPageViewRepository } from "../ports/driven/page-view.repository.port";
 
 const MAX_PATH_LENGTH = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -49,10 +47,7 @@ function marketingReferrerHosts(): string[] {
 
 @Injectable()
 export class AnalyticsService extends AbstractAnalyticsService {
-  constructor(
-    @InjectModel("PageView", "organizations")
-    private readonly pageViewModel: Model<PageViewDocument>,
-  ) {
+  constructor(private readonly pageViews: AbstractPageViewRepository) {
     super();
   }
 
@@ -82,7 +77,7 @@ export class AnalyticsService extends AbstractAnalyticsService {
     const country = this.normalizeCountry(body.country);
     const region = this.normalizeRegion(body.region);
 
-    await this.pageViewModel.create({
+    await this.pageViews.create({
       surface,
       path,
       referrerHost,
@@ -104,73 +99,68 @@ export class AnalyticsService extends AbstractAnalyticsService {
     const match = { createdAt: { $gte: from, $lte: to }, ...audienceMatchExtra() };
 
     const [totalsAgg, bySurface, byDay, topPaths, topCountries] = await Promise.all([
-      this.pageViewModel
-        .aggregate<{ pageviews: number; visitors: string[]; sessions: string[] }>([
-          { $match: match },
-          {
-            $group: {
-              _id: null,
-              pageviews: { $sum: 1 },
-              visitors: { $addToSet: "$visitorId" },
-              sessions: { $addToSet: "$sessionId" },
-            },
+      this.pageViews.aggregate<{ pageviews: number; visitors: string[]; sessions: string[] }>([
+        { $match: match },
+        {
+          $group: {
+            _id: null,
+            pageviews: { $sum: 1 },
+            visitors: { $addToSet: "$visitorId" },
+            sessions: { $addToSet: "$sessionId" },
           },
-        ])
-        .exec(),
-      this.pageViewModel
-        .aggregate<{ _id: AnalyticsSurface; pageviews: number; visitors: string[] }>([
-          { $match: match },
-          {
-            $group: {
-              _id: "$surface",
-              pageviews: { $sum: 1 },
-              visitors: { $addToSet: "$visitorId" },
-            },
+        },
+      ]),
+      this.pageViews.aggregate<{ _id: AnalyticsSurface; pageviews: number; visitors: string[] }>([
+        { $match: match },
+        {
+          $group: {
+            _id: "$surface",
+            pageviews: { $sum: 1 },
+            visitors: { $addToSet: "$visitorId" },
           },
-          { $sort: { pageviews: -1 } },
-        ])
-        .exec(),
-      this.pageViewModel
-        .aggregate<{ _id: string; pageviews: number; visitors: string[]; sessions: string[] }>([
-          { $match: match },
-          {
-            $group: {
-              _id: {
-                $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "UTC" },
-              },
-              pageviews: { $sum: 1 },
-              visitors: { $addToSet: "$visitorId" },
-              sessions: { $addToSet: "$sessionId" },
+        },
+        { $sort: { pageviews: -1 } },
+      ]),
+      this.pageViews.aggregate<{
+        _id: string;
+        pageviews: number;
+        visitors: string[];
+        sessions: string[];
+      }>([
+        { $match: match },
+        {
+          $group: {
+            _id: {
+              $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "UTC" },
             },
+            pageviews: { $sum: 1 },
+            visitors: { $addToSet: "$visitorId" },
+            sessions: { $addToSet: "$sessionId" },
           },
-          { $sort: { _id: 1 } },
-        ])
-        .exec(),
-      this.pageViewModel
-        .aggregate<{
-          _id: string;
-          pageviews: number;
-        }>([
-          { $match: match },
-          { $group: { _id: "$path", pageviews: { $sum: 1 } } },
-          { $sort: { pageviews: -1 } },
-          { $limit: 20 },
-        ])
-        .exec(),
-      this.pageViewModel
-        .aggregate<{ _id: string; pageviews: number; visitors: string[] }>([
-          { $match: { ...match, country: { $exists: true, $nin: [null, ""] } } },
-          {
-            $group: {
-              _id: "$country",
-              pageviews: { $sum: 1 },
-              visitors: { $addToSet: "$visitorId" },
-            },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+      this.pageViews.aggregate<{
+        _id: string;
+        pageviews: number;
+      }>([
+        { $match: match },
+        { $group: { _id: "$path", pageviews: { $sum: 1 } } },
+        { $sort: { pageviews: -1 } },
+        { $limit: 20 },
+      ]),
+      this.pageViews.aggregate<{ _id: string; pageviews: number; visitors: string[] }>([
+        { $match: { ...match, country: { $exists: true, $nin: [null, ""] } } },
+        {
+          $group: {
+            _id: "$country",
+            pageviews: { $sum: 1 },
+            visitors: { $addToSet: "$visitorId" },
           },
-          { $sort: { pageviews: -1 } },
-          { $limit: 15 },
-        ])
-        .exec(),
+        },
+        { $sort: { pageviews: -1 } },
+        { $limit: 15 },
+      ]),
     ]);
 
     const totalsRow = totalsAgg[0];
@@ -309,61 +299,42 @@ export class AnalyticsService extends AbstractAnalyticsService {
     const { windowDays, from, to, limit, offset } = meta;
 
     const [totalsAgg, total, docs] = await Promise.all([
-      this.pageViewModel
-        .aggregate<{ pageviews: number; visitors: string[]; sessions: string[] }>([
-          { $match: match },
-          {
-            $group: {
-              _id: null,
-              pageviews: { $sum: 1 },
-              visitors: { $addToSet: "$visitorId" },
-              sessions: { $addToSet: "$sessionId" },
-            },
+      this.pageViews.aggregate<{ pageviews: number; visitors: string[]; sessions: string[] }>([
+        { $match: match },
+        {
+          $group: {
+            _id: null,
+            pageviews: { $sum: 1 },
+            visitors: { $addToSet: "$visitorId" },
+            sessions: { $addToSet: "$sessionId" },
           },
-        ])
-        .exec(),
-      this.pageViewModel.countDocuments(match).exec(),
-      this.pageViewModel
-        .find(match)
-        .sort({ createdAt: -1 })
-        .skip(offset)
-        .limit(limit)
-        .select({
-          path: 1,
-          visitorId: 1,
-          sessionId: 1,
-          country: 1,
-          region: 1,
-          referrerHost: 1,
-          createdAt: 1,
-        })
-        .lean()
-        .exec(),
+        },
+      ]),
+      this.pageViews.count(match),
+      this.pageViews.find(match, { sort: { createdAt: -1 }, skip: offset, limit: limit }),
     ]);
 
     const visitorIds = [...new Set(docs.map((d) => d.visitorId).filter(Boolean))];
     const firstVisitByVisitor = new Map<string, Date>();
     if (visitorIds.length > 0) {
-      const firsts = await this.pageViewModel
-        .aggregate<{
-          _id: string;
-          firstAt: Date;
-        }>([
-          { $match: { ...match, visitorId: { $in: visitorIds } } },
-          { $group: { _id: "$visitorId", firstAt: { $min: "$createdAt" } } },
-        ])
-        .exec();
+      const firsts = await this.pageViews.aggregate<{
+        _id: string;
+        firstAt: Date;
+      }>([
+        { $match: { ...match, visitorId: { $in: visitorIds } } },
+        { $group: { _id: "$visitorId", firstAt: { $min: "$createdAt" } } },
+      ]);
       for (const row of firsts) {
         firstVisitByVisitor.set(row._id, row.firstAt);
       }
     }
 
     const items: PlatformLandingVisit[] = docs.map((doc) => {
-      const viewedAt = doc.createdAt instanceof Date ? doc.createdAt : new Date(doc.createdAt);
+      const viewedAt = doc.createdAt instanceof Date ? doc.createdAt : new Date(doc.createdAt ?? 0);
       const firstAt = firstVisitByVisitor.get(doc.visitorId);
       const isReturningVisitor = Boolean(firstAt && viewedAt.getTime() > firstAt.getTime());
       return {
-        id: String(doc._id),
+        id: doc.id,
         viewedAt: viewedAt.toISOString(),
         path: doc.path,
         visitorKey: this.shortKey(doc.visitorId),

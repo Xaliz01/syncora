@@ -4,8 +4,6 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   activeDocumentFilter,
   clampPagination,
@@ -20,12 +18,13 @@ import {
   type StockMovementType,
   type UpdateArticleBody,
 } from "@planwise/shared";
-import type { ArticleDocument } from "../driven/persistence/article.schema";
-import type { StockMovementDocument } from "../driven/persistence/stock-movement.schema";
 import { AbstractArticleStockService } from "../ports/driving/article-stock.service.port";
 import { AbstractStockLocationService } from "../ports/driving/stock-location.service.port";
 import { toArticleResponse } from "./mappers/article.mapper";
 import { toStockMovementResponse } from "./mappers/stock-movement.mapper";
+import { AbstractArticleRepository } from "../ports/driven/article.repository.port";
+import { AbstractStockMovementRepository } from "../ports/driven/stock-movement.repository.port";
+import type { ArticleRecord } from "../ports/driven/article.record";
 import {
   normalizeArticleReference,
   ensureNonNegativeNumber,
@@ -36,10 +35,8 @@ import {
 @Injectable()
 export class ArticleStockService extends AbstractArticleStockService {
   constructor(
-    @InjectModel("Article", "stock")
-    private readonly articleModel: Model<ArticleDocument>,
-    @InjectModel("StockMovement", "stock")
-    private readonly stockMovementModel: Model<StockMovementDocument>,
+    private readonly articles: AbstractArticleRepository,
+    private readonly stockMovements: AbstractStockMovementRepository,
     private readonly stockLocationService: AbstractStockLocationService,
   ) {
     super();
@@ -77,7 +74,7 @@ export class ArticleStockService extends AbstractArticleStockService {
 
     try {
       const now = new Date();
-      const doc = await this.articleModel.create({
+      const doc = await this.articles.create({
         organizationId: body.organizationId,
         name,
         reference,
@@ -97,9 +94,9 @@ export class ArticleStockService extends AbstractArticleStockService {
         const locationName = locationId
           ? await this.stockLocationService.getLocationName(body.organizationId, locationId)
           : undefined;
-        await this.stockMovementModel.create({
+        await this.stockMovements.create({
           organizationId: body.organizationId,
-          articleId: doc._id.toString(),
+          articleId: doc.id,
           articleName: doc.name,
           articleReference: doc.reference,
           movementType: "in",
@@ -154,25 +151,25 @@ export class ArticleStockService extends AbstractArticleStockService {
     });
 
     const [total, docs] = await Promise.all([
-      this.articleModel.countDocuments(query).exec(),
-      this.articleModel.find(query).sort({ name: 1 }).skip(offset).limit(limit).exec(),
+      this.articles.count(query),
+      this.articles.find(query, { sort: { name: 1 }, skip: offset, limit: limit }),
     ]);
 
     return { articles: docs.map((doc) => toArticleResponse(doc)), total };
   }
 
   async getArticle(id: string, organizationId: string): Promise<ArticleResponse> {
-    const doc = await this.articleModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.articles.findOne({ _id: id, organizationId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("Article not found");
     return toArticleResponse(doc);
   }
 
   async updateArticle(id: string, body: UpdateArticleBody): Promise<ArticleResponse> {
-    const doc = await this.articleModel
-      .findOne({ _id: id, organizationId: body.organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.articles.findOne({
+      _id: id,
+      organizationId: body.organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Article not found");
 
     if (body.name !== undefined) {
@@ -213,7 +210,7 @@ export class ArticleStockService extends AbstractArticleStockService {
     }
 
     try {
-      await doc.save();
+      await this.articles.save(doc);
       return toArticleResponse(doc);
     } catch (err: unknown) {
       if (isDuplicateKeyError(err)) {
@@ -224,13 +221,10 @@ export class ArticleStockService extends AbstractArticleStockService {
   }
 
   async deleteArticle(id: string, organizationId: string): Promise<{ deleted: true }> {
-    const doc = await this.articleModel
-      .findOneAndUpdate(
-        { _id: id, organizationId, ...activeDocumentFilter },
-        { $set: { isActive: false, deletedAt: new Date() } },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.articles.findOneAndUpdate(
+      { _id: id, organizationId, ...activeDocumentFilter },
+      { $set: { isActive: false, deletedAt: new Date() } },
+    );
     if (!doc) throw new NotFoundException("Article not found");
     return { deleted: true };
   }
@@ -331,11 +325,7 @@ export class ArticleStockService extends AbstractArticleStockService {
     }
     const limit = Math.min(Math.max(filters?.limit ?? 50, 1), 200);
 
-    const docs = await this.stockMovementModel
-      .find(query)
-      .sort({ createdAt: -1 })
-      .limit(limit)
-      .exec();
+    const docs = await this.stockMovements.find(query, { sort: { createdAt: -1 }, limit: limit });
     return docs.map((doc) => toStockMovementResponse(doc));
   }
 
@@ -365,7 +355,7 @@ export class ArticleStockService extends AbstractArticleStockService {
       ...activeDocumentFilter,
     };
 
-    const article = await this.articleModel.findOne(baseFilter).exec();
+    const article = await this.articles.findOne(baseFilter);
     if (!article) throw new NotFoundException("Article not found");
 
     const sourceEntry = (article.locationStocks ?? []).find(
@@ -376,7 +366,7 @@ export class ArticleStockService extends AbstractArticleStockService {
       throw new ConflictException("Insufficient stock at source location");
     }
 
-    await this.articleModel.findOneAndUpdate(
+    await this.articles.findOneAndUpdate(
       { ...baseFilter, "locationStocks.locationId": body.sourceLocationId },
       {
         $inc: { "locationStocks.$.quantity": -quantity },
@@ -388,12 +378,12 @@ export class ArticleStockService extends AbstractArticleStockService {
       (ls) => ls.locationId === body.destinationLocationId,
     );
     if (destEntry) {
-      await this.articleModel.findOneAndUpdate(
+      await this.articles.findOneAndUpdate(
         { ...baseFilter, "locationStocks.locationId": body.destinationLocationId },
         { $inc: { "locationStocks.$.quantity": quantity } },
       );
     } else {
-      await this.articleModel.findOneAndUpdate(baseFilter, {
+      await this.articles.findOneAndUpdate(baseFilter, {
         $push: { locationStocks: { locationId: body.destinationLocationId, quantity } },
       });
     }
@@ -407,9 +397,9 @@ export class ArticleStockService extends AbstractArticleStockService {
       body.destinationLocationId,
     );
 
-    const movementDoc = await this.stockMovementModel.create({
+    const movementDoc = await this.stockMovements.create({
       organizationId: body.organizationId,
-      articleId: article._id.toString(),
+      articleId: article.id,
       articleName: article.name,
       articleReference: article.reference,
       movementType: "transfer",
@@ -430,25 +420,22 @@ export class ArticleStockService extends AbstractArticleStockService {
   }
 
   async purgeTestData(organizationId: string): Promise<void> {
-    const testArticles = await this.articleModel
-      .find({ organizationId, isTestData: true })
-      .select("_id")
-      .exec();
-    const articleIds = testArticles.map((a) => a._id.toString());
+    const testArticles = await this.articles.find({ organizationId, isTestData: true });
+    const articleIds = testArticles.map((a) => a.id);
     if (articleIds.length > 0) {
-      await this.stockMovementModel.deleteMany({ organizationId, articleId: { $in: articleIds } });
+      await this.stockMovements.deleteMany({ organizationId, articleId: { $in: articleIds } });
     }
-    await this.articleModel.deleteMany({ organizationId, isTestData: true }).exec();
+    await this.articles.deleteMany({ organizationId, isTestData: true });
   }
 
   private async getInterventionUsageMap(
     organizationId: string,
     interventionId: string,
   ): Promise<Map<string, InterventionArticleUsageResponse>> {
-    const docs = await this.stockMovementModel
-      .find({ organizationId, interventionId })
-      .sort({ createdAt: 1 })
-      .exec();
+    const docs = await this.stockMovements.find(
+      { organizationId, interventionId },
+      { sort: { createdAt: 1 } },
+    );
     const usageMap = new Map<string, InterventionArticleUsageResponse>();
     for (const doc of docs) {
       const entry = usageMap.get(doc.articleId) ?? {
@@ -468,7 +455,7 @@ export class ArticleStockService extends AbstractArticleStockService {
         entry.returnedQuantity += doc.quantity;
       }
       entry.netQuantity = Math.max(entry.consumedQuantity - entry.returnedQuantity, 0);
-      entry.lastMovementAt = doc.get("createdAt")?.toISOString();
+      entry.lastMovementAt = doc.createdAt?.toISOString();
       usageMap.set(doc.articleId, entry);
     }
     return usageMap;
@@ -497,53 +484,38 @@ export class ArticleStockService extends AbstractArticleStockService {
       ...activeDocumentFilter,
     };
 
-    let previousDoc: ArticleDocument | null = null;
+    let previousDoc: ArticleRecord | null = null;
     let newStock = 0;
     let movementQuantity = params.quantity;
 
     if (params.movementType === "out") {
-      previousDoc = await this.articleModel
-        .findOneAndUpdate(
-          {
-            ...baseFilter,
-            stockQuantity: { $gte: params.quantity },
-          },
-          {
-            $inc: { stockQuantity: -params.quantity },
-            $set: { lastMovementAt: params.at },
-          },
-          { new: false },
-        )
-        .exec();
+      previousDoc = await this.articles.findOneAndUpdate(
+        {
+          ...baseFilter,
+          stockQuantity: { $gte: params.quantity },
+        },
+        {
+          $inc: { stockQuantity: -params.quantity },
+          $set: { lastMovementAt: params.at },
+        },
+      );
       if (!previousDoc) {
         throw new ConflictException("Insufficient stock or unknown/inactive article");
       }
       newStock = previousDoc.stockQuantity - params.quantity;
     } else if (params.movementType === "in") {
-      previousDoc = await this.articleModel
-        .findOneAndUpdate(
-          baseFilter,
-          {
-            $inc: { stockQuantity: params.quantity },
-            $set: { lastMovementAt: params.at },
-          },
-          { new: false },
-        )
-        .exec();
+      previousDoc = await this.articles.findOneAndUpdate(baseFilter, {
+        $inc: { stockQuantity: params.quantity },
+        $set: { lastMovementAt: params.at },
+      });
       if (!previousDoc) {
         throw new NotFoundException("Article not found");
       }
       newStock = previousDoc.stockQuantity + params.quantity;
     } else {
-      previousDoc = await this.articleModel
-        .findOneAndUpdate(
-          baseFilter,
-          {
-            $set: { stockQuantity: params.quantity, lastMovementAt: params.at },
-          },
-          { new: false },
-        )
-        .exec();
+      previousDoc = await this.articles.findOneAndUpdate(baseFilter, {
+        $set: { stockQuantity: params.quantity, lastMovementAt: params.at },
+      });
       if (!previousDoc) {
         throw new NotFoundException("Article not found");
       }
@@ -565,9 +537,9 @@ export class ArticleStockService extends AbstractArticleStockService {
       ? await this.stockLocationService.getLocationName(params.organizationId, params.locationId)
       : undefined;
 
-    const movementDoc = await this.stockMovementModel.create({
+    const movementDoc = await this.stockMovements.create({
       organizationId: params.organizationId,
-      articleId: previousDoc._id.toString(),
+      articleId: previousDoc.id,
       articleName: previousDoc.name,
       articleReference: previousDoc.reference,
       movementType: params.movementType,
@@ -602,7 +574,7 @@ export class ArticleStockService extends AbstractArticleStockService {
       ...activeDocumentFilter,
     };
 
-    const article = await this.articleModel.findOne(baseFilter).exec();
+    const article = await this.articles.findOne(baseFilter);
     if (!article) return;
 
     const locationStocks = article.locationStocks ?? [];
@@ -615,7 +587,7 @@ export class ArticleStockService extends AbstractArticleStockService {
       if (available < quantity) {
         throw new ConflictException("Stock insuffisant à cet emplacement");
       }
-      await this.articleModel.findOneAndUpdate(
+      await this.articles.findOneAndUpdate(
         {
           ...baseFilter,
           "locationStocks.locationId": locationId,
@@ -625,23 +597,23 @@ export class ArticleStockService extends AbstractArticleStockService {
       );
     } else if (movementType === "in") {
       if (existingEntry) {
-        await this.articleModel.findOneAndUpdate(
+        await this.articles.findOneAndUpdate(
           { ...baseFilter, "locationStocks.locationId": locationId },
           { $inc: { "locationStocks.$.quantity": quantity } },
         );
       } else {
-        await this.articleModel.findOneAndUpdate(baseFilter, {
+        await this.articles.findOneAndUpdate(baseFilter, {
           $push: { locationStocks: { locationId, quantity } },
         });
       }
     } else if (movementType === "adjustment") {
       if (existingEntry) {
-        await this.articleModel.findOneAndUpdate(
+        await this.articles.findOneAndUpdate(
           { ...baseFilter, "locationStocks.locationId": locationId },
           { $set: { "locationStocks.$.quantity": quantity } },
         );
       } else {
-        await this.articleModel.findOneAndUpdate(baseFilter, {
+        await this.articles.findOneAndUpdate(baseFilter, {
           $push: { locationStocks: { locationId, quantity } },
         });
       }

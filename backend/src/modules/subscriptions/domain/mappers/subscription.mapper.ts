@@ -1,3 +1,4 @@
+import type { OrganizationSubscriptionRecord } from "../../ports/driven/organization-subscription.record";
 import type {
   AddonCode,
   AddonQuantities,
@@ -15,7 +16,6 @@ import {
   isValidAddonCode,
   MAX_TRIAL_EXTENSIONS,
 } from "@planwise/shared";
-import type { OrganizationSubscriptionDocument } from "../../driven/persistence/organization-subscription.schema";
 
 function mapStripeStatus(stripeStatus: string | undefined): OrganizationSubscriptionStatus {
   switch (stripeStatus) {
@@ -53,7 +53,7 @@ function computeHasAccess(
   return false;
 }
 
-function hasActiveBaseSubscription(doc: OrganizationSubscriptionDocument | null): boolean {
+function hasActiveBaseSubscription(doc: OrganizationSubscriptionRecord | null): boolean {
   if (!doc?.stripeSubscriptionId?.trim()) {
     return false;
   }
@@ -85,7 +85,7 @@ function isStripeCheckoutConfigured(): boolean {
 }
 
 function computeSubscriptionMeta(
-  doc: OrganizationSubscriptionDocument | null,
+  doc: OrganizationSubscriptionRecord | null,
   status: OrganizationSubscriptionStatus,
   hasAccess: boolean,
 ): { billingOpen: boolean; canExtendTrial: boolean; trialExtensionCount: number } {
@@ -102,7 +102,7 @@ function computeSubscriptionMeta(
 }
 
 export function toSubscriptionResponse(
-  doc: OrganizationSubscriptionDocument,
+  doc: OrganizationSubscriptionRecord,
   addonQuantities: AddonQuantities,
   monthly: { monthlyTotalCents: number | null; monthlyTotalCurrency: string | null },
 ): OrganizationSubscriptionResponse {

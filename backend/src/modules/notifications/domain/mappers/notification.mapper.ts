@@ -1,9 +1,9 @@
+import type { NotificationRecord } from "../../ports/driven/notification.record";
 import type { NotificationResponse } from "@planwise/shared";
-import type { NotificationDocument } from "../../driven/persistence/notification.schema";
 
-export function toNotificationResponse(doc: NotificationDocument): NotificationResponse {
+export function toNotificationResponse(doc: NotificationRecord): NotificationResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     userId: doc.userId,
     actorId: doc.actorId,
@@ -17,6 +17,6 @@ export function toNotificationResponse(doc: NotificationDocument): NotificationR
     relatedEntityLabel: doc.relatedEntityLabel,
     detail: doc.detail,
     read: doc.read,
-    createdAt: doc.get("createdAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
   };
 }

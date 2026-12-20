@@ -1,17 +1,15 @@
+import type { InterventionTypeRecord } from "../../ports/driven/intervention-type.record";
 import type { InterventionTypeResponse } from "@planwise/shared";
-import type { InterventionTypeDocument } from "../../driven/persistence/intervention-type.schema";
 
-export function toInterventionTypeResponse(
-  doc: InterventionTypeDocument,
-): InterventionTypeResponse {
+export function toInterventionTypeResponse(doc: InterventionTypeRecord): InterventionTypeResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     name: doc.name,
     description: doc.description,
     color: doc.color,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

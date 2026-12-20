@@ -1,7 +1,4 @@
 import { BadRequestException, Injectable } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
-import type { OrganizationDocument } from "../driven/persistence/organization.schema";
 import {
   activeDocumentFilter,
   clipLegalIdentityField,
@@ -16,6 +13,8 @@ import {
 } from "@planwise/shared";
 import { AbstractOrganizationsService } from "../ports/driving/organizations.service.port";
 import { toOrganizationResponse } from "./mappers/organization.mapper";
+import { AbstractOrganizationRepository } from "../ports/driven/organization.repository.port";
+import type { OrganizationRecord } from "../ports/driven/organization.record";
 
 function requireBillingEmail(raw: string | null | undefined): string {
   const email = raw?.trim() ?? "";
@@ -27,16 +26,13 @@ function requireBillingEmail(raw: string | null | undefined): string {
 
 @Injectable()
 export class OrganizationsService extends AbstractOrganizationsService {
-  constructor(
-    @InjectModel("Organization", "organizations")
-    private readonly organizationModel: Model<OrganizationDocument>,
-  ) {
+  constructor(private readonly organizations: AbstractOrganizationRepository) {
     super();
   }
 
   async create(body: CreateOrganizationBody): Promise<OrganizationResponse> {
     const email = requireBillingEmail(body.email);
-    const doc = await this.organizationModel.create({
+    const doc = await this.organizations.create({
       name: body.name.trim(),
       siret: body.siret.trim(),
       email,
@@ -50,7 +46,7 @@ export class OrganizationsService extends AbstractOrganizationsService {
   }
 
   async findById(id: string): Promise<OrganizationResponse | null> {
-    const doc = await this.organizationModel.findOne({ _id: id, ...activeDocumentFilter }).exec();
+    const doc = await this.organizations.findOne({ _id: id, ...activeDocumentFilter });
     if (!doc) return null;
     return toOrganizationResponse(doc);
   }
@@ -84,15 +80,16 @@ export class OrganizationsService extends AbstractOrganizationsService {
       update.invoiceMentions = sanitizeInvoiceMentions(body.invoiceMentions) ?? null;
     }
 
-    const doc = await this.organizationModel
-      .findOneAndUpdate({ _id: id, ...activeDocumentFilter }, { $set: update }, { new: true })
-      .exec();
+    const doc = await this.organizations.findOneAndUpdate(
+      { _id: id, ...activeDocumentFilter },
+      { $set: update },
+    );
     if (!doc) return null;
     return toOrganizationResponse(doc);
   }
 
   async getTrialTestDataStatus(organizationId: string): Promise<TrialTestDataStatusResponse> {
-    const doc = await this.organizationModel.findOne({
+    const doc = await this.organizations.findOne({
       _id: organizationId,
       ...activeDocumentFilter,
     });
@@ -116,13 +113,10 @@ export class OrganizationsService extends AbstractOrganizationsService {
     if (body.errorMessage !== undefined) {
       update["trialTestData.errorMessage"] = body.errorMessage;
     }
-    const doc = await this.organizationModel
-      .findOneAndUpdate(
-        { _id: organizationId, ...activeDocumentFilter },
-        { $set: update },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.organizations.findOneAndUpdate(
+      { _id: organizationId, ...activeDocumentFilter },
+      { $set: update },
+    );
     if (!doc) {
       return { status: "none", hasTestData: false, injectedAt: null };
     }
@@ -130,14 +124,11 @@ export class OrganizationsService extends AbstractOrganizationsService {
   }
 
   async listOrganizationsWithReadyTrialTestData(): Promise<string[]> {
-    const docs = await this.organizationModel
-      .find({
-        ...activeDocumentFilter,
-        "trialTestData.status": "ready",
-      })
-      .select("_id")
-      .exec();
-    return docs.map((d) => d._id.toString());
+    const docs = await this.organizations.find({
+      ...activeDocumentFilter,
+      "trialTestData.status": "ready",
+    });
+    return docs.map((d) => d.id);
   }
 
   async listOrganizations(filters?: {
@@ -171,8 +162,8 @@ export class OrganizationsService extends AbstractOrganizationsService {
     }
 
     const [total, docs] = await Promise.all([
-      this.organizationModel.countDocuments(query).exec(),
-      this.organizationModel.find(query).sort({ createdAt: -1 }).skip(offset).limit(limit).exec(),
+      this.organizations.count(query),
+      this.organizations.find(query, { sort: { createdAt: -1 }, skip: offset, limit: limit }),
     ]);
 
     return {
@@ -187,34 +178,28 @@ export class OrganizationsService extends AbstractOrganizationsService {
   }> {
     const excludedEmailRe = platformMetricsExcludedEmailDomainRegex();
     const base = { ...activeDocumentFilter };
-    const emailExcludedDocs = await this.organizationModel
-      .find({
-        ...base,
-        email: excludedEmailRe,
-      })
-      .select("_id")
-      .lean()
-      .exec();
+    const emailExcludedDocs = await this.organizations.find({
+      ...base,
+      email: excludedEmailRe,
+    });
     const excludedOrganizationIds = [
       ...new Set([
-        ...emailExcludedDocs.map((d) => String(d._id)),
+        ...emailExcludedDocs.map((d) => d.id),
         ...(options?.extraExcludeOrganizationIds ?? []).map((id) => id.trim()).filter(Boolean),
       ]),
     ];
-    const organizationCount = await this.organizationModel
-      .countDocuments({
-        ...base,
-        email: { $not: excludedEmailRe },
-        ...(excludedOrganizationIds.length > 0 ? { _id: { $nin: excludedOrganizationIds } } : {}),
-      })
-      .exec();
+    const organizationCount = await this.organizations.count({
+      ...base,
+      email: { $not: excludedEmailRe },
+      ...(excludedOrganizationIds.length > 0 ? { _id: { $nin: excludedOrganizationIds } } : {}),
+    });
     return {
       organizationCount,
       excludedOrganizationIds,
     };
   }
 
-  private buildTrialTestDataStatus(doc: OrganizationDocument): TrialTestDataStatusResponse {
+  private buildTrialTestDataStatus(doc: OrganizationRecord): TrialTestDataStatusResponse {
     const status: TrialTestDataStatus = doc.trialTestData?.status ?? "none";
     const hasTestData = status === "ready" || status === "injecting";
     return {

@@ -8,6 +8,14 @@ import { AbstractOrderGiversService } from "./ports/driving/order-givers.service
 import { OrderGiversService } from "./domain/order-givers.service";
 import { AbstractCustomersDataImportService } from "./ports/driving/customers-data-import.service.port";
 import { CustomersDataImportService } from "./domain/customers-data-import.service";
+import { AbstractCustomerRepository } from "./ports/driven/customer.repository.port";
+import { AbstractOrderGiverRepository } from "./ports/driven/order-giver.repository.port";
+import { MongoCustomerRepository } from "./driven/persistence/customer.mongo.repository";
+import { MongoOrderGiverRepository } from "./driven/persistence/order-giver.mongo.repository";
+import { AbstractCustomersGatewayService } from "./ports/driving/customers.gateway.service.port";
+import { CustomersGatewayService } from "./domain/customers.gateway.service";
+import { AbstractOrderGiversGatewayService } from "./ports/driving/order-givers.gateway.service.port";
+import { OrderGiversGatewayService } from "./domain/order-givers.gateway.service";
 
 @Module({
   imports: [
@@ -20,14 +28,20 @@ import { CustomersDataImportService } from "./domain/customers-data-import.servi
     ),
   ],
   providers: [
+    { provide: AbstractCustomerRepository, useClass: MongoCustomerRepository },
+    { provide: AbstractOrderGiverRepository, useClass: MongoOrderGiverRepository },
     { provide: AbstractCustomersService, useClass: CustomersService },
     { provide: AbstractOrderGiversService, useClass: OrderGiversService },
     { provide: AbstractCustomersDataImportService, useClass: CustomersDataImportService },
+    { provide: AbstractCustomersGatewayService, useClass: CustomersGatewayService },
+    { provide: AbstractOrderGiversGatewayService, useClass: OrderGiversGatewayService },
   ],
   exports: [
     AbstractCustomersService,
     AbstractOrderGiversService,
     AbstractCustomersDataImportService,
+    AbstractCustomersGatewayService,
+    AbstractOrderGiversGatewayService,
   ],
 })
-export class CustomersDomainModule {}
+export class CustomersModule {}

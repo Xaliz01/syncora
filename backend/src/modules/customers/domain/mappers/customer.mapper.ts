@@ -4,10 +4,10 @@ import type {
   CustomerSiteResponse,
 } from "@planwise/shared";
 import type {
-  CustomerContactSubDoc,
-  CustomerDocument,
-  CustomerSiteSubDoc,
-} from "../../driven/persistence/customer.schema";
+  CustomerContactRecord,
+  CustomerRecord,
+  CustomerSiteRecord,
+} from "../../ports/driven/customer.record";
 
 export function customerDisplayName(doc: {
   kind: string;
@@ -22,9 +22,9 @@ export function customerDisplayName(doc: {
   return parts.length > 0 ? parts.join(" ") : "Client";
 }
 
-export function toSiteResponse(site: CustomerSiteSubDoc): CustomerSiteResponse {
+export function toSiteResponse(site: CustomerSiteRecord): CustomerSiteResponse {
   return {
-    id: site._id.toString(),
+    id: site.id,
     label: site.label,
     address: {
       line1: site.address.line1,
@@ -38,9 +38,9 @@ export function toSiteResponse(site: CustomerSiteSubDoc): CustomerSiteResponse {
   };
 }
 
-export function toContactResponse(contact: CustomerContactSubDoc): CustomerContactResponse {
+export function toContactResponse(contact: CustomerContactRecord): CustomerContactResponse {
   return {
-    id: contact._id.toString(),
+    id: contact.id,
     name: contact.name,
     role: contact.role,
     phone: contact.phone,
@@ -50,9 +50,9 @@ export function toContactResponse(contact: CustomerContactSubDoc): CustomerConta
   };
 }
 
-export function toCustomerResponse(doc: CustomerDocument): CustomerResponse {
+export function toCustomerResponse(doc: CustomerRecord): CustomerResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     kind: doc.kind,
     displayName: customerDisplayName(doc),
@@ -75,8 +75,8 @@ export function toCustomerResponse(doc: CustomerDocument): CustomerResponse {
     notes: doc.notes,
     sites: doc.sites?.length ? doc.sites.map((s) => toSiteResponse(s)) : undefined,
     contacts: doc.contacts?.length ? doc.contacts.map((c) => toContactResponse(c)) : undefined,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

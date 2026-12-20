@@ -1,6 +1,4 @@
 import { Injectable } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model, Types } from "mongoose";
 import {
   activeDocumentFilter,
   postalAddressFromImportRow,
@@ -16,10 +14,10 @@ import {
   type ImportOrderGiversBody,
 } from "@planwise/shared";
 import { parseOrganizationIdBody } from "@planwise/shared/nest";
-import type { CustomerDocument } from "../driven/persistence/customer.schema";
-import type { OrderGiverDocument } from "../driven/persistence/order-giver.schema";
 import { customerDisplayName } from "./mappers/customer.mapper";
 import { AbstractCustomersDataImportService } from "../ports/driving/customers-data-import.service.port";
+import { AbstractCustomerRepository } from "../ports/driven/customer.repository.port";
+import { AbstractOrderGiverRepository } from "../ports/driven/order-giver.repository.port";
 
 function emptyResult(): DataImportBulkResult {
   return { created: 0, updated: 0, skipped: 0, errors: [], mappings: [] };
@@ -78,10 +76,8 @@ function personFieldsFromRow(row: ImportCustomerRow | ImportOrderGiverRow) {
 @Injectable()
 export class CustomersDataImportService extends AbstractCustomersDataImportService {
   constructor(
-    @InjectModel("Customer", "customers")
-    private readonly customerModel: Model<CustomerDocument>,
-    @InjectModel("OrderGiver", "customers")
-    private readonly orderGiverModel: Model<OrderGiverDocument>,
+    private readonly customers: AbstractCustomerRepository,
+    private readonly orderGivers: AbstractOrderGiverRepository,
   ) {
     super();
   }
@@ -100,24 +96,26 @@ export class CustomersDataImportService extends AbstractCustomersDataImportServi
       }
       const externalId = row.externalId.trim();
       try {
-        const existing = await this.customerModel
-          .findOne({ organizationId, importExternalId: externalId, ...activeDocumentFilter })
-          .exec();
+        const existing = await this.customers.findOne({
+          organizationId,
+          importExternalId: externalId,
+          ...activeDocumentFilter,
+        });
         const fields = personFieldsFromRow(row);
         if (existing) {
           Object.assign(existing, fields);
-          await existing.save();
+          const saved = await this.customers.save(existing);
           result.updated += 1;
-          result.mappings.push({ externalId, id: existing._id.toString(), action: "updated" });
+          result.mappings.push({ externalId, id: saved.id, action: "updated" });
         } else {
-          const doc = await this.customerModel.create({
+          const doc = await this.customers.create({
             organizationId,
             ...fields,
             sites: [],
             contacts: [],
           });
           result.created += 1;
-          result.mappings.push({ externalId, id: doc._id.toString(), action: "created" });
+          result.mappings.push({ externalId, id: doc.id, action: "created" });
         }
       } catch (e) {
         result.skipped += 1;
@@ -190,9 +188,11 @@ export class CustomersDataImportService extends AbstractCustomersDataImportServi
         continue;
       }
       try {
-        const customer = await this.customerModel
-          .findOne({ _id: customerId, organizationId, ...activeDocumentFilter })
-          .exec();
+        const customer = await this.customers.findOne({
+          _id: customerId,
+          organizationId,
+          ...activeDocumentFilter,
+        });
         if (!customer) {
           result.skipped += 1;
           result.errors.push({
@@ -209,22 +209,22 @@ export class CustomersDataImportService extends AbstractCustomersDataImportServi
           existingSite.address = address;
           existingSite.isDefault = row.isDefault === true;
           existingSite.notes = row.notes?.trim() || undefined;
-          await customer.save();
+          await this.customers.save(customer);
           result.updated += 1;
-          result.mappings.push({ externalId, id: existingSite._id.toString(), action: "updated" });
+          result.mappings.push({ externalId, id: existingSite.id, action: "updated" });
         } else {
-          const siteId = new Types.ObjectId();
+          const siteId = this.customers.newId();
           customer.sites.push({
-            _id: siteId,
+            id: siteId,
             label: row.label.trim(),
             address,
             isDefault: row.isDefault === true,
             notes: row.notes?.trim() || undefined,
             importExternalId: externalId,
-          } as CustomerDocument["sites"][number]);
-          await customer.save();
+          });
+          await this.customers.save(customer);
           result.created += 1;
-          result.mappings.push({ externalId, id: siteId.toString(), action: "created" });
+          result.mappings.push({ externalId, id: siteId, action: "created" });
         }
       } catch (e) {
         result.skipped += 1;
@@ -252,19 +252,21 @@ export class CustomersDataImportService extends AbstractCustomersDataImportServi
       }
       const externalId = row.externalId.trim();
       try {
-        const existing = await this.orderGiverModel
-          .findOne({ organizationId, importExternalId: externalId, ...activeDocumentFilter })
-          .exec();
+        const existing = await this.orderGivers.findOne({
+          organizationId,
+          importExternalId: externalId,
+          ...activeDocumentFilter,
+        });
         const fields = personFieldsFromRow(row);
         if (existing) {
           Object.assign(existing, fields);
-          await existing.save();
+          const saved = await this.orderGivers.save(existing);
           result.updated += 1;
-          result.mappings.push({ externalId, id: existing._id.toString(), action: "updated" });
+          result.mappings.push({ externalId, id: saved.id, action: "updated" });
         } else {
-          const doc = await this.orderGiverModel.create({ organizationId, ...fields });
+          const doc = await this.orderGivers.create({ organizationId, ...fields });
           result.created += 1;
-          result.mappings.push({ externalId, id: doc._id.toString(), action: "created" });
+          result.mappings.push({ externalId, id: doc.id, action: "created" });
         }
       } catch (e) {
         result.skipped += 1;
@@ -285,19 +287,16 @@ export class CustomersDataImportService extends AbstractCustomersDataImportServi
     const orgId = parseOrganizationIdBody(organizationId);
     const ids = [...new Set(externalIds.map((id) => id.trim()).filter(Boolean))];
     if (ids.length === 0) return {};
-    const docs = await this.customerModel
-      .find({
-        organizationId: orgId,
-        importExternalId: { $in: ids },
-        ...activeDocumentFilter,
-      })
-      .select("_id importExternalId kind companyName firstName lastName")
-      .exec();
+    const docs = await this.customers.find({
+      organizationId: orgId,
+      importExternalId: { $in: ids },
+      ...activeDocumentFilter,
+    });
     const map: Record<string, DataImportResolvedCustomerRef> = {};
     for (const doc of docs) {
       if (doc.importExternalId) {
         map[doc.importExternalId] = {
-          id: doc._id.toString(),
+          id: doc.id,
           displayName: customerDisplayName(doc),
         };
       }
@@ -312,19 +311,16 @@ export class CustomersDataImportService extends AbstractCustomersDataImportServi
     const orgId = parseOrganizationIdBody(organizationId);
     const ids = [...new Set(externalIds.map((id) => id.trim()).filter(Boolean))];
     if (ids.length === 0) return {};
-    const docs = await this.customerModel
-      .find({
-        organizationId: orgId,
-        "sites.importExternalId": { $in: ids },
-        ...activeDocumentFilter,
-      })
-      .select("sites")
-      .exec();
+    const docs = await this.customers.find({
+      organizationId: orgId,
+      "sites.importExternalId": { $in: ids },
+      ...activeDocumentFilter,
+    });
     const map: Record<string, string> = {};
     for (const doc of docs) {
       for (const site of doc.sites) {
         if (site.importExternalId && ids.includes(site.importExternalId)) {
-          map[site.importExternalId] = site._id.toString();
+          map[site.importExternalId] = site.id;
         }
       }
     }
@@ -338,17 +334,14 @@ export class CustomersDataImportService extends AbstractCustomersDataImportServi
     const orgId = parseOrganizationIdBody(organizationId);
     const ids = [...new Set(externalIds.map((id) => id.trim()).filter(Boolean))];
     if (ids.length === 0) return {};
-    const docs = await this.orderGiverModel
-      .find({
-        organizationId: orgId,
-        importExternalId: { $in: ids },
-        ...activeDocumentFilter,
-      })
-      .select("_id importExternalId")
-      .exec();
+    const docs = await this.orderGivers.find({
+      organizationId: orgId,
+      importExternalId: { $in: ids },
+      ...activeDocumentFilter,
+    });
     const map: Record<string, string> = {};
     for (const doc of docs) {
-      if (doc.importExternalId) map[doc.importExternalId] = doc._id.toString();
+      if (doc.importExternalId) map[doc.importExternalId] = doc.id;
     }
     return map;
   }
@@ -357,10 +350,7 @@ export class CustomersDataImportService extends AbstractCustomersDataImportServi
     const organizationId = parseOrganizationIdBody(body.organizationId);
     const objectIds = [
       ...new Set(
-        (body.ids ?? [])
-          .map((id) => id.trim())
-          .filter((id) => Types.ObjectId.isValid(id))
-          .map((id) => new Types.ObjectId(id)),
+        (body.ids ?? []).map((id) => id.trim()).filter((id) => this.customers.isValidId(id)),
       ),
     ];
     if (objectIds.length === 0) return { deleted: 0 };
@@ -370,33 +360,25 @@ export class CustomersDataImportService extends AbstractCustomersDataImportServi
     for (let i = 0; i < objectIds.length; i += chunkSize) {
       const chunk = objectIds.slice(i, i + chunkSize);
       if (body.entity === "customers") {
-        const res = await this.customerModel
-          .deleteMany({ organizationId, _id: { $in: chunk } })
-          .exec();
-        deleted += res.deletedCount ?? 0;
+        deleted += await this.customers.deleteMany({ organizationId, _id: { $in: chunk } });
       } else if (body.entity === "order_givers") {
-        const res = await this.orderGiverModel
-          .deleteMany({ organizationId, _id: { $in: chunk } })
-          .exec();
-        deleted += res.deletedCount ?? 0;
+        deleted += await this.orderGivers.deleteMany({ organizationId, _id: { $in: chunk } });
       } else if (body.entity === "customer_sites") {
-        const customers = await this.customerModel
-          .find({ organizationId, "sites._id": { $in: chunk } })
-          .select("sites._id")
-          .exec();
-        const chunkSet = new Set(chunk.map((id) => id.toString()));
+        const customers = await this.customers.find({
+          organizationId,
+          "sites._id": { $in: chunk },
+        });
+        const chunkSet = new Set(chunk);
         let matched = 0;
         for (const customer of customers) {
           for (const site of customer.sites) {
-            if (chunkSet.has(site._id.toString())) matched += 1;
+            if (chunkSet.has(site.id)) matched += 1;
           }
         }
-        await this.customerModel
-          .updateMany(
-            { organizationId, "sites._id": { $in: chunk } },
-            { $pull: { sites: { _id: { $in: chunk } } } },
-          )
-          .exec();
+        await this.customers.updateMany(
+          { organizationId, "sites._id": { $in: chunk } },
+          { $pull: { sites: { _id: { $in: chunk } } } },
+        );
         deleted += matched;
       } else {
         throw new Error(`Entité non gérée : ${body.entity}`);

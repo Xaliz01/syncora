@@ -1,14 +1,13 @@
-import { Types } from "mongoose";
 import { DocumentsService } from "../documents.service";
-import type { DocumentRecord } from "../../driven/persistence/document.schema";
+import type { StoredDocumentRecord } from "../../ports/driven/document.record";
 
 describe("DocumentsService lookups", () => {
   const organizationId = "org-1";
-  const documentId = new Types.ObjectId().toHexString();
+  const documentId = "507f1f77bcf86cd799439011";
 
-  function record(overrides: Partial<DocumentRecord> = {}): DocumentRecord {
+  function record(overrides: Partial<StoredDocumentRecord> = {}): StoredDocumentRecord {
     return {
-      _id: new Types.ObjectId(documentId),
+      id: documentId,
       organizationId,
       entityType: "case",
       entityId: "case-1",
@@ -17,19 +16,19 @@ describe("DocumentsService lookups", () => {
       size: 8,
       storageKey: `${organizationId}/case/case-1/rapport.pdf`,
       uploadedBy: "user-1",
-      get: (key: string) =>
-        key === "createdAt" ? new Date("2026-03-01T00:00:00.000Z") : undefined,
+      createdAt: new Date("2026-03-01T00:00:00.000Z"),
       ...overrides,
-    } as unknown as DocumentRecord;
+    };
   }
 
-  function serviceWith(found: DocumentRecord | null) {
-    const findOne = jest.fn().mockReturnValue({
-      exec: jest.fn().mockResolvedValue(found),
-    });
-    const model = { findOne };
+  function serviceWith(found: StoredDocumentRecord | null) {
+    const findOne = jest.fn().mockResolvedValue(found);
+    const documents = {
+      findOne,
+      isValidId: (id: string) => /^[a-f0-9]{24}$/i.test(id),
+    };
     const storage = { getDownloadUrl: jest.fn(), upload: jest.fn(), delete: jest.fn() };
-    const service = new DocumentsService(model as never, storage as never);
+    const service = new DocumentsService(documents as never, storage as never);
     return { service, findOne };
   }
 

@@ -1,7 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import type { Model } from "mongoose";
-import type { SupportImpersonationAuditDocument } from "../driven/persistence/support-impersonation-audit.schema";
+import { AbstractSupportImpersonationAuditRepository } from "../ports/driven/support-impersonation-audit.repository.port";
 import {
   AbstractImpersonationAuditService,
   type CreateImpersonationAuditBody,
@@ -9,15 +7,12 @@ import {
 
 @Injectable()
 export class ImpersonationAuditService extends AbstractImpersonationAuditService {
-  constructor(
-    @InjectModel("SupportImpersonationAudit", "users")
-    private readonly impersonationAuditModel: Model<SupportImpersonationAuditDocument>,
-  ) {
+  constructor(private readonly impersonationAudits: AbstractSupportImpersonationAuditRepository) {
     super();
   }
 
   async createImpersonationAudit(body: CreateImpersonationAuditBody): Promise<{ id: string }> {
-    const doc = await this.impersonationAuditModel.create({
+    const doc = await this.impersonationAudits.create({
       impersonatorUserId: body.impersonatorUserId,
       impersonatorEmail: body.impersonatorEmail.trim().toLowerCase(),
       targetUserId: body.targetUserId,
@@ -27,6 +22,6 @@ export class ImpersonationAuditService extends AbstractImpersonationAuditService
       startedAt: new Date(),
       expiresAt: body.expiresAt ? new Date(body.expiresAt) : undefined,
     });
-    return { id: doc._id.toString() };
+    return { id: doc.id };
   }
 }

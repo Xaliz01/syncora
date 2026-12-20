@@ -1,6 +1,4 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   clampPagination,
   organizationScopeFilter,
@@ -20,24 +18,22 @@ import {
   assertOrganizationScopedResourceNest,
   parseOrganizationIdBody,
 } from "@planwise/shared/nest";
-import type { CustomerDocument } from "../driven/persistence/customer.schema";
 import { toContactResponse, toCustomerResponse, toSiteResponse } from "./mappers/customer.mapper";
 import { AbstractCustomersService } from "../ports/driving/customers.service.port";
+import { AbstractCustomerRepository } from "../ports/driven/customer.repository.port";
+import type { CustomerRecord } from "../ports/driven/customer.record";
 import { buildPersonSearchOr } from "./person-search.query";
 
 @Injectable()
 export class CustomersService extends AbstractCustomersService {
-  constructor(
-    @InjectModel("Customer", "customers")
-    private readonly customerModel: Model<CustomerDocument>,
-  ) {
+  constructor(private readonly customers: AbstractCustomerRepository) {
     super();
   }
 
   async createCustomer(body: CreateCustomerBody): Promise<CustomerResponse> {
     const organizationId = parseOrganizationIdBody(body.organizationId);
     this.validateCreateCustomer(body);
-    const doc = await this.customerModel.create({
+    const doc = await this.customers.create({
       organizationId,
       kind: body.kind,
       firstName: body.firstName?.trim() || undefined,
@@ -81,11 +77,10 @@ export class CustomersService extends AbstractCustomersService {
     }
 
     if (ids.length > 0) {
-      const docs = await this.customerModel
-        .find(query)
-        .sort({ updatedAt: -1 })
-        .limit(ids.length)
-        .exec();
+      const docs = await this.customers.find(query, {
+        sort: { updatedAt: -1 },
+        limit: ids.length,
+      });
       const customers = assertOrganizationScopedListNest(
         organizationId,
         docs.map((d) => toCustomerResponse(d)),
@@ -99,8 +94,8 @@ export class CustomersService extends AbstractCustomersService {
     });
 
     const [total, docs] = await Promise.all([
-      this.customerModel.countDocuments(query).exec(),
-      this.customerModel.find(query).sort({ updatedAt: -1 }).skip(offset).limit(limit).exec(),
+      this.customers.count(query),
+      this.customers.find(query, { sort: { updatedAt: -1 }, skip: offset, limit }),
     ]);
 
     const customers = assertOrganizationScopedListNest(
@@ -111,9 +106,10 @@ export class CustomersService extends AbstractCustomersService {
   }
 
   async getCustomer(id: string, organizationId: string): Promise<CustomerResponse> {
-    const doc = await this.customerModel
-      .findOne({ _id: id, ...organizationScopeFilter(organizationId) })
-      .exec();
+    const doc = await this.customers.findOne({
+      _id: id,
+      ...organizationScopeFilter(organizationId),
+    });
     if (!doc) throw new NotFoundException("Client introuvable");
     return assertOrganizationScopedResourceNest(
       organizationId,
@@ -154,13 +150,10 @@ export class CustomersService extends AbstractCustomersService {
             };
     }
 
-    const doc = await this.customerModel
-      .findOneAndUpdate(
-        { _id: id, ...organizationScopeFilter(organizationId) },
-        { $set: setUpdate },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.customers.findOneAndUpdate(
+      { _id: id, ...organizationScopeFilter(organizationId) },
+      { $set: setUpdate },
+    );
     if (!doc) throw new NotFoundException("Client introuvable");
 
     this.validateCustomerDoc(doc);
@@ -172,23 +165,18 @@ export class CustomersService extends AbstractCustomersService {
   }
 
   async deleteCustomer(id: string, organizationId: string): Promise<{ deleted: true }> {
-    const res = await this.customerModel
-      .findOneAndUpdate(
-        { _id: id, ...organizationScopeFilter(organizationId) },
-        { $set: { deletedAt: new Date() } },
-        { new: true },
-      )
-      .exec();
+    const res = await this.customers.findOneAndUpdate(
+      { _id: id, ...organizationScopeFilter(organizationId) },
+      { $set: { deletedAt: new Date() } },
+    );
     if (!res) throw new NotFoundException("Client introuvable");
     return { deleted: true };
   }
 
   async purgeTestData(organizationId: string): Promise<{ purged: true }> {
-    await this.customerModel.deleteMany({ organizationId, isTestData: true }).exec();
+    await this.customers.deleteMany({ organizationId, isTestData: true });
     return { purged: true };
   }
-
-  // ── Sites ──
 
   async createSite(
     customerId: string,
@@ -219,13 +207,10 @@ export class CustomersService extends AbstractCustomersService {
       update.$set = { "sites.$[].isDefault": false };
     }
 
-    const doc = await this.customerModel
-      .findOneAndUpdate(
-        { _id: customerId, ...organizationScopeFilter(organizationId) },
-        { ...update, $push: { sites: newSite } },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.customers.findOneAndUpdate(
+      { _id: customerId, ...organizationScopeFilter(organizationId) },
+      { ...update, $push: { sites: newSite } },
+    );
 
     if (!doc) throw new NotFoundException("Client introuvable");
 
@@ -240,12 +225,13 @@ export class CustomersService extends AbstractCustomersService {
   ): Promise<CustomerSiteResponse> {
     const organizationId = parseOrganizationIdBody(body.organizationId);
 
-    const doc = await this.customerModel
-      .findOne({ _id: customerId, ...organizationScopeFilter(organizationId) })
-      .exec();
+    const doc = await this.customers.findOne({
+      _id: customerId,
+      ...organizationScopeFilter(organizationId),
+    });
     if (!doc) throw new NotFoundException("Client introuvable");
 
-    const site = doc.sites.find((s) => s._id.toString() === siteId);
+    const site = doc.sites.find((s) => s.id === siteId);
     if (!site) throw new NotFoundException("Site introuvable");
 
     if (body.label !== undefined) {
@@ -262,7 +248,7 @@ export class CustomersService extends AbstractCustomersService {
         postalCode: body.address.postalCode.trim(),
         city: body.address.city.trim(),
         country: (body.address.country ?? "FR").trim() || "FR",
-      } as typeof site.address;
+      };
     }
     if (body.isDefault !== undefined) {
       if (body.isDefault) {
@@ -276,8 +262,9 @@ export class CustomersService extends AbstractCustomersService {
       site.notes = body.notes === null ? undefined : body.notes?.trim() || undefined;
     }
 
-    await doc.save();
-    return toSiteResponse(site);
+    const saved = await this.customers.save(doc);
+    const savedSite = saved.sites.find((s) => s.id === siteId) ?? site;
+    return toSiteResponse(savedSite);
   }
 
   async deleteSite(
@@ -285,18 +272,13 @@ export class CustomersService extends AbstractCustomersService {
     siteId: string,
     organizationId: string,
   ): Promise<{ deleted: true }> {
-    const doc = await this.customerModel
-      .findOneAndUpdate(
-        { _id: customerId, ...organizationScopeFilter(organizationId) },
-        { $pull: { sites: { _id: siteId } } },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.customers.findOneAndUpdate(
+      { _id: customerId, ...organizationScopeFilter(organizationId) },
+      { $pull: { sites: { _id: siteId } } },
+    );
     if (!doc) throw new NotFoundException("Client introuvable");
     return { deleted: true };
   }
-
-  // ── Contacts ──
 
   async createContact(
     customerId: string,
@@ -317,13 +299,10 @@ export class CustomersService extends AbstractCustomersService {
       notes: body.notes?.trim() || undefined,
     };
 
-    const doc = await this.customerModel
-      .findOneAndUpdate(
-        { _id: customerId, ...organizationScopeFilter(organizationId) },
-        { $push: { contacts: newContact } },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.customers.findOneAndUpdate(
+      { _id: customerId, ...organizationScopeFilter(organizationId) },
+      { $push: { contacts: newContact } },
+    );
 
     if (!doc) throw new NotFoundException("Client introuvable");
 
@@ -338,12 +317,13 @@ export class CustomersService extends AbstractCustomersService {
   ): Promise<CustomerContactResponse> {
     const organizationId = parseOrganizationIdBody(body.organizationId);
 
-    const doc = await this.customerModel
-      .findOne({ _id: customerId, ...organizationScopeFilter(organizationId) })
-      .exec();
+    const doc = await this.customers.findOne({
+      _id: customerId,
+      ...organizationScopeFilter(organizationId),
+    });
     if (!doc) throw new NotFoundException("Client introuvable");
 
-    const contact = doc.contacts.find((c) => c._id.toString() === contactId);
+    const contact = doc.contacts.find((c) => c.id === contactId);
     if (!contact) throw new NotFoundException("Contact introuvable");
 
     if (body.name !== undefined) {
@@ -368,8 +348,9 @@ export class CustomersService extends AbstractCustomersService {
       contact.notes = body.notes === null ? undefined : body.notes?.trim() || undefined;
     }
 
-    await doc.save();
-    return toContactResponse(contact);
+    const saved = await this.customers.save(doc);
+    const savedContact = saved.contacts.find((c) => c.id === contactId) ?? contact;
+    return toContactResponse(savedContact);
   }
 
   async deleteContact(
@@ -377,18 +358,13 @@ export class CustomersService extends AbstractCustomersService {
     contactId: string,
     organizationId: string,
   ): Promise<{ deleted: true }> {
-    const doc = await this.customerModel
-      .findOneAndUpdate(
-        { _id: customerId, ...organizationScopeFilter(organizationId) },
-        { $pull: { contacts: { _id: contactId } } },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.customers.findOneAndUpdate(
+      { _id: customerId, ...organizationScopeFilter(organizationId) },
+      { $pull: { contacts: { _id: contactId } } },
+    );
     if (!doc) throw new NotFoundException("Client introuvable");
     return { deleted: true };
   }
-
-  // ── Validation ──
 
   private validateCreateCustomer(body: CreateCustomerBody): void {
     if (body.kind === "company") {
@@ -417,7 +393,7 @@ export class CustomersService extends AbstractCustomersService {
     }
   }
 
-  private validateCustomerDoc(doc: CustomerDocument): void {
+  private validateCustomerDoc(doc: CustomerRecord): void {
     if (doc.kind === "company" && !doc.companyName?.trim()) {
       throw new BadRequestException("La raison sociale est obligatoire pour une personne morale");
     }

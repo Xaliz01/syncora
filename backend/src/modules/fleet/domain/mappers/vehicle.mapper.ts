@@ -1,9 +1,9 @@
 import type { VehicleResponse, VehicleStatus, VehicleType } from "@planwise/shared";
-import type { VehicleDocument } from "../../driven/persistence/vehicle.schema";
+import type { VehicleRecord } from "../../ports/driven/vehicle.record";
 
-export function toVehicleResponse(doc: VehicleDocument): VehicleResponse {
+export function toVehicleResponse(doc: VehicleRecord): VehicleResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     type: doc.type as VehicleType,
     registrationNumber: doc.registrationNumber,
@@ -15,8 +15,8 @@ export function toVehicleResponse(doc: VehicleDocument): VehicleResponse {
     mileage: doc.mileage,
     status: doc.status as VehicleStatus,
     assignedTeamId: doc.assignedTeamId,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

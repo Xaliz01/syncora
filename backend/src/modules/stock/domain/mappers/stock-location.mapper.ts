@@ -1,17 +1,17 @@
+import type { StockLocationRecord } from "../../ports/driven/stock-location.record";
 import type { StockLocationResponse } from "@planwise/shared";
-import type { StockLocationDocument } from "../../driven/persistence/stock-location.schema";
 
-export function toStockLocationResponse(doc: StockLocationDocument): StockLocationResponse {
+export function toStockLocationResponse(doc: StockLocationRecord): StockLocationResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     name: doc.name,
     type: doc.type,
     referenceId: doc.referenceId,
     address: doc.address,
     isDefault: doc.isDefault,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

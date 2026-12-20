@@ -1,12 +1,12 @@
+import type { InterventionRecord } from "../../ports/driven/intervention.record";
 import type { InterventionResponse } from "@planwise/shared";
-import type { InterventionDocument } from "../../driven/persistence/intervention.schema";
 
 export function toInterventionResponse(
-  doc: InterventionDocument,
+  doc: InterventionRecord,
   caseTitle?: string,
 ): InterventionResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     caseId: doc.caseId,
     caseTitle,
@@ -32,8 +32,8 @@ export function toInterventionResponse(
     fieldReportConfirmedAt: doc.fieldReportConfirmedAt?.toISOString(),
     signatoryName: doc.signatoryName,
     signedAt: doc.signedAt?.toISOString(),
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

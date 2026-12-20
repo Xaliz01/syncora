@@ -4,33 +4,29 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   activeDocumentFilter,
   type CreateTeamBody,
   type UpdateTeamBody,
   type TeamResponse,
 } from "@planwise/shared";
-import type { TeamDocument } from "../driven/persistence/team.schema";
-import type { AgenceDocument } from "../driven/persistence/agence.schema";
 import { AbstractTeamsService } from "../ports/driving/teams.service.port";
 import { toTeamResponse } from "./mappers/team.mapper";
+import { AbstractTeamRepository } from "../ports/driven/team.repository.port";
+import { AbstractAgenceRepository } from "../ports/driven/agence.repository.port";
 
 @Injectable()
 export class TeamsService extends AbstractTeamsService {
   constructor(
-    @InjectModel("Team", "technicians")
-    private readonly teamModel: Model<TeamDocument>,
-    @InjectModel("Agence", "technicians")
-    private readonly agenceModel: Model<AgenceDocument>,
+    private readonly teams: AbstractTeamRepository,
+    private readonly agences: AbstractAgenceRepository,
   ) {
     super();
   }
 
   async createTeam(body: CreateTeamBody): Promise<TeamResponse> {
     try {
-      const doc = await this.teamModel.create({
+      const doc = await this.teams.create({
         organizationId: body.organizationId,
         name: body.name,
         agenceId: body.agenceId,
@@ -55,9 +51,7 @@ export class TeamsService extends AbstractTeamsService {
     teamId: string,
     body: UpdateTeamBody,
   ): Promise<TeamResponse> {
-    const doc = await this.teamModel
-      .findOne({ _id: teamId, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.teams.findOne({ _id: teamId, organizationId, ...activeDocumentFilter });
     if (!doc) {
       throw new NotFoundException("Équipe introuvable");
     }
@@ -73,7 +67,7 @@ export class TeamsService extends AbstractTeamsService {
       }
     }
     try {
-      await doc.save();
+      await this.teams.save(doc);
     } catch (err: unknown) {
       if ((err as { code?: number })?.code === 11000) {
         throw new ConflictException("Une équipe avec ce nom existe déjà");
@@ -84,9 +78,7 @@ export class TeamsService extends AbstractTeamsService {
   }
 
   async getTeam(organizationId: string, teamId: string): Promise<TeamResponse> {
-    const doc = await this.teamModel
-      .findOne({ _id: teamId, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.teams.findOne({ _id: teamId, organizationId, ...activeDocumentFilter });
     if (!doc) {
       throw new NotFoundException("Équipe introuvable");
     }
@@ -94,30 +86,25 @@ export class TeamsService extends AbstractTeamsService {
   }
 
   async listTeams(organizationId: string): Promise<TeamResponse[]> {
-    const docs = await this.teamModel
-      .find({ organizationId, ...activeDocumentFilter })
-      .sort({ name: 1 })
-      .exec();
+    const docs = await this.teams.find(
+      { organizationId, ...activeDocumentFilter },
+      { sort: { name: 1 } },
+    );
 
     const agenceIds = [...new Set(docs.map((d) => d.agenceId).filter(Boolean))] as string[];
     const agences = agenceIds.length
-      ? await this.agenceModel
-          .find({ _id: { $in: agenceIds }, ...activeDocumentFilter })
-          .select("_id name")
-          .exec()
+      ? await this.agences.find({ _id: { $in: agenceIds }, ...activeDocumentFilter })
       : [];
-    const agenceMap = new Map(agences.map((a) => [a._id.toString(), a.name]));
+    const agenceMap = new Map(agences.map((a) => [a.id, a.name]));
 
     return docs.map((doc) => toTeamResponse(doc, agenceMap.get(doc.agenceId ?? "")));
   }
 
   async deleteTeam(organizationId: string, teamId: string): Promise<{ deleted: true }> {
-    const result = await this.teamModel
-      .updateOne(
-        { _id: teamId, organizationId, ...activeDocumentFilter },
-        { $set: { deletedAt: new Date() } },
-      )
-      .exec();
+    const result = await this.teams.updateOne(
+      { _id: teamId, organizationId, ...activeDocumentFilter },
+      { $set: { deletedAt: new Date() } },
+    );
     if (!result.matchedCount) {
       throw new NotFoundException("Équipe introuvable");
     }
@@ -129,15 +116,13 @@ export class TeamsService extends AbstractTeamsService {
     teamId: string,
     technicianId: string,
   ): Promise<TeamResponse> {
-    const doc = await this.teamModel
-      .findOne({ _id: teamId, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.teams.findOne({ _id: teamId, organizationId, ...activeDocumentFilter });
     if (!doc) {
       throw new NotFoundException("Équipe introuvable");
     }
     if (!doc.technicianIds.includes(technicianId)) {
       doc.technicianIds.push(technicianId);
-      await doc.save();
+      await this.teams.save(doc);
     }
     return toTeamResponse(doc);
   }
@@ -147,13 +132,10 @@ export class TeamsService extends AbstractTeamsService {
     teamId: string,
     technicianId: string,
   ): Promise<TeamResponse> {
-    const doc = await this.teamModel
-      .findOneAndUpdate(
-        { _id: teamId, organizationId, ...activeDocumentFilter },
-        { $pull: { technicianIds: technicianId } },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.teams.findOneAndUpdate(
+      { _id: teamId, organizationId, ...activeDocumentFilter },
+      { $pull: { technicianIds: technicianId } },
+    );
     if (!doc) throw new NotFoundException("Équipe introuvable");
     return toTeamResponse(doc);
   }

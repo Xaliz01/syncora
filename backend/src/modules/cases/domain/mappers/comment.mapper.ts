@@ -1,9 +1,9 @@
+import type { CommentRecord } from "../../ports/driven/comment.record";
 import type { CommentResponse } from "@planwise/shared";
-import type { CommentDocument } from "../../driven/persistence/comment.schema";
 
-export function toCommentResponse(doc: CommentDocument): CommentResponse {
+export function toCommentResponse(doc: CommentRecord): CommentResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     entityType: doc.entityType,
     entityId: doc.entityId,
@@ -11,7 +11,7 @@ export function toCommentResponse(doc: CommentDocument): CommentResponse {
     body: doc.body,
     authorId: doc.authorId,
     authorName: doc.authorName,
-    createdAt: doc.get("createdAt")?.toISOString() ?? new Date().toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString() ?? new Date().toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
   };
 }

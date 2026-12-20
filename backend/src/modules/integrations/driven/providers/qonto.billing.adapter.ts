@@ -4,9 +4,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
 import { HttpService } from "@nestjs/axios";
-import { Model } from "mongoose";
 import { firstValueFrom } from "rxjs";
 import axios from "axios";
 import type {
@@ -24,13 +22,13 @@ import {
   requireOrganizationId,
   QONTO_INVOICE_NUMBER_REQUIRED_MESSAGE,
 } from "@planwise/shared";
-import {
-  IntegrationCredentialDocument,
-  IntegrationSyncDocument,
-} from "../persistence/integration.schema";
+import type { IntegrationCredentialRecord } from "../../ports/driven/integration-credential.record";
+import type { IntegrationSyncRecord } from "../../ports/driven/integration-sync.record";
 import { decryptSecret, encryptSecret, tokenHint } from "../../domain/secret-crypto";
 import { signOAuthState, verifyOAuthState } from "../../domain/oauth-state";
 import type { BillingProviderAdapter } from "./billing-provider.adapter";
+import { AbstractIntegrationCredentialRepository } from "../../ports/driven/integration-credential.repository.port";
+import { AbstractIntegrationSyncRepository } from "../../ports/driven/integration-sync.repository.port";
 import {
   addDaysIso,
   invoiceMetaFromBody,
@@ -65,18 +63,17 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
 
   constructor(
     private readonly httpService: HttpService,
-    @InjectModel("IntegrationCredential", "integrations")
-    private readonly credentialModel: Model<IntegrationCredentialDocument>,
-    @InjectModel("IntegrationSync", "integrations")
-    private readonly syncModel: Model<IntegrationSyncDocument>,
+    private readonly credentials: AbstractIntegrationCredentialRepository,
+    private readonly syncs: AbstractIntegrationSyncRepository,
   ) {}
 
   async getStatus(organizationId: string): Promise<QontoConnectionStatus> {
     const orgId = requireOrganizationId(organizationId);
     const oauthAvailable = this.isQontoOAuthConfigured();
-    const doc = await this.credentialModel
-      .findOne({ ...organizationScopeFilter(orgId), provider: QONTO_PROVIDER })
-      .exec();
+    const doc = await this.credentials.findOne({
+      ...organizationScopeFilter(orgId),
+      provider: QONTO_PROVIDER,
+    });
     if (!doc) {
       return { provider: QONTO_PROVIDER, connected: false, oauthAvailable };
     }
@@ -139,31 +136,30 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
     const authHeader = `${login}:${secretKey}`;
     const org = await this.qontoGetOrganization(authHeader);
     const now = new Date();
-    await this.credentialModel
-      .findOneAndUpdate(
-        { organizationId: orgId, provider: QONTO_PROVIDER },
-        {
-          organizationId: orgId,
-          provider: QONTO_PROVIDER,
-          authMethod: "api_token",
-          encryptedToken: encryptSecret(authHeader),
-          tokenHint: tokenHint(secretKey),
-          encryptedRefreshToken: null,
-          accessTokenExpiresAt: null,
-          companyId: org.id,
-          companyName: org.name,
-          connectedAt: now,
-        },
-        { upsert: true, new: true },
-      )
-      .exec();
+    await this.credentials.findOneAndUpdate(
+      { organizationId: orgId, provider: QONTO_PROVIDER },
+      {
+        organizationId: orgId,
+        provider: QONTO_PROVIDER,
+        authMethod: "api_token",
+        encryptedToken: encryptSecret(authHeader),
+        tokenHint: tokenHint(secretKey),
+        encryptedRefreshToken: null,
+        accessTokenExpiresAt: null,
+        companyId: org.id,
+        companyName: org.name,
+        connectedAt: now,
+      },
+      { upsert: true },
+    );
   }
 
   async disconnect(organizationId: string): Promise<QontoConnectionStatus> {
     const orgId = requireOrganizationId(organizationId);
-    await this.credentialModel
-      .deleteOne({ ...organizationScopeFilter(orgId), provider: QONTO_PROVIDER })
-      .exec();
+    await this.credentials.deleteOne({
+      ...organizationScopeFilter(orgId),
+      provider: QONTO_PROVIDER,
+    });
     return {
       provider: QONTO_PROVIDER,
       connected: false,
@@ -225,7 +221,7 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
     }
     const invoiceUrl = invoice?.invoice_url;
 
-    const createdDoc = await this.syncModel.create({
+    const createdDoc = await this.syncs.create({
       organizationId: orgId,
       provider: QONTO_PROVIDER,
       caseId: body.caseId,
@@ -243,7 +239,7 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
     return {
       provider: QONTO_PROVIDER,
       caseId: body.caseId,
-      syncId: String(createdDoc._id),
+      syncId: createdDoc.id,
       qontoCustomerId: clientId,
       qontoInvoiceId: invoiceId,
       draft,
@@ -251,7 +247,7 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
     };
   }
 
-  async finalize(doc: IntegrationSyncDocument): Promise<CaseInvoiceSyncStatus> {
+  async finalize(doc: IntegrationSyncRecord): Promise<CaseInvoiceSyncStatus> {
     const authorization = await this.requireQontoAccessAuthorization(doc.organizationId);
     const finalized = await this.qontoPost<{
       client_invoice?: {
@@ -261,15 +257,19 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
       };
     }>(authorization, `/client_invoices/${syncRemoteInvoiceId(doc)}/finalize`, {});
     const invoice = finalized.client_invoice;
-    return persistRemoteInvoiceState(doc, {
-      remoteStatus: mapQontoRemoteStatus(invoice?.status),
-      draft: invoice?.status === "draft",
-      invoiceNumber: invoice?.number,
-      invoiceUrl: invoice?.invoice_url || doc.invoiceUrl,
-    });
+    return persistRemoteInvoiceState(
+      doc,
+      {
+        remoteStatus: mapQontoRemoteStatus(invoice?.status),
+        draft: invoice?.status === "draft",
+        invoiceNumber: invoice?.number,
+        invoiceUrl: invoice?.invoice_url || doc.invoiceUrl,
+      },
+      (record) => this.syncs.save(record),
+    );
   }
 
-  async refresh(doc: IntegrationSyncDocument): Promise<CaseInvoiceSyncStatus> {
+  async refresh(doc: IntegrationSyncRecord): Promise<CaseInvoiceSyncStatus> {
     const authorization = await this.requireQontoAccessAuthorization(doc.organizationId);
     const remote = await this.qontoGet<{
       client_invoice?: {
@@ -279,15 +279,19 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
       };
     }>(authorization, `/client_invoices/${syncRemoteInvoiceId(doc)}`);
     const invoice = remote.client_invoice;
-    return persistRemoteInvoiceState(doc, {
-      remoteStatus: mapQontoRemoteStatus(invoice?.status),
-      draft: invoice?.status === "draft",
-      invoiceNumber: invoice?.number,
-      invoiceUrl: invoice?.invoice_url || doc.invoiceUrl,
-    });
+    return persistRemoteInvoiceState(
+      doc,
+      {
+        remoteStatus: mapQontoRemoteStatus(invoice?.status),
+        draft: invoice?.status === "draft",
+        invoiceNumber: invoice?.number,
+        invoiceUrl: invoice?.invoice_url || doc.invoiceUrl,
+      },
+      (record) => this.syncs.save(record),
+    );
   }
 
-  async deleteRemoteDraft(doc: IntegrationSyncDocument): Promise<void> {
+  async deleteRemoteDraft(doc: IntegrationSyncRecord): Promise<void> {
     const authorization = await this.requireQontoAccessAuthorization(doc.organizationId);
     await this.qontoDelete(authorization, `/client_invoices/${syncRemoteInvoiceId(doc)}`);
   }
@@ -391,30 +395,29 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + Math.max(60, tokens.expiresIn) * 1000);
 
-    await this.credentialModel
-      .findOneAndUpdate(
-        { organizationId: orgId, provider: QONTO_PROVIDER },
-        {
-          organizationId: orgId,
-          provider: QONTO_PROVIDER,
-          authMethod: "oauth",
-          encryptedToken: encryptSecret(tokens.accessToken),
-          encryptedRefreshToken: encryptSecret(tokens.refreshToken),
-          accessTokenExpiresAt: expiresAt,
-          tokenHint: tokenHint(tokens.accessToken),
-          companyId: org.id,
-          companyName: org.name,
-          connectedAt: now,
-        },
-        { upsert: true, new: true },
-      )
-      .exec();
+    await this.credentials.findOneAndUpdate(
+      { organizationId: orgId, provider: QONTO_PROVIDER },
+      {
+        organizationId: orgId,
+        provider: QONTO_PROVIDER,
+        authMethod: "oauth",
+        encryptedToken: encryptSecret(tokens.accessToken),
+        encryptedRefreshToken: encryptSecret(tokens.refreshToken),
+        accessTokenExpiresAt: expiresAt,
+        tokenHint: tokenHint(tokens.accessToken),
+        companyId: org.id,
+        companyName: org.name,
+        connectedAt: now,
+      },
+      { upsert: true },
+    );
   }
 
   private async requireQontoAccessAuthorization(organizationId: string): Promise<string> {
-    const doc = await this.credentialModel
-      .findOne({ ...organizationScopeFilter(organizationId), provider: QONTO_PROVIDER })
-      .exec();
+    const doc = await this.credentials.findOne({
+      ...organizationScopeFilter(organizationId),
+      provider: QONTO_PROVIDER,
+    });
     if (!doc) {
       throw new NotFoundException(
         "Qonto n’est pas connecté. Connectez-le dans Paramètres → Intégrations.",
@@ -436,7 +439,7 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
 
   private async refreshQontoAccessTokenLocked(
     organizationId: string,
-    doc: IntegrationCredentialDocument,
+    doc: IntegrationCredentialRecord,
   ): Promise<string> {
     const existing = this.qontoRefreshLocks.get(organizationId);
     if (existing) return existing;
@@ -448,7 +451,7 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
     return promise;
   }
 
-  private async refreshQontoAccessToken(doc: IntegrationCredentialDocument): Promise<string> {
+  private async refreshQontoAccessToken(doc: IntegrationCredentialRecord): Promise<string> {
     if (!doc.encryptedRefreshToken) {
       throw new BadRequestException(
         "Session Qonto expirée. Reconnectez Qonto dans Paramètres → Intégrations.",
@@ -466,19 +469,17 @@ export class QontoBillingAdapter implements BillingProviderAdapter {
     const tokens = await this.requestQontoOAuthTokens(body);
     const now = new Date();
     const expiresAt = new Date(now.getTime() + Math.max(60, tokens.expiresIn) * 1000);
-    await this.credentialModel
-      .updateOne(
-        { _id: doc._id },
-        {
-          $set: {
-            encryptedToken: encryptSecret(tokens.accessToken),
-            encryptedRefreshToken: encryptSecret(tokens.refreshToken),
-            accessTokenExpiresAt: expiresAt,
-            tokenHint: tokenHint(tokens.accessToken),
-          },
+    await this.credentials.updateOne(
+      { _id: doc.id },
+      {
+        $set: {
+          encryptedToken: encryptSecret(tokens.accessToken),
+          encryptedRefreshToken: encryptSecret(tokens.refreshToken),
+          accessTokenExpiresAt: expiresAt,
+          tokenHint: tokenHint(tokens.accessToken),
         },
-      )
-      .exec();
+      },
+    );
     return tokens.accessToken;
   }
 

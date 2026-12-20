@@ -1,9 +1,9 @@
+import type { TechnicianRecord } from "../../ports/driven/technician.record";
 import type { TechnicianResponse, TechnicianStatus } from "@planwise/shared";
-import type { TechnicianDocument } from "../../driven/persistence/technician.schema";
 
-export function toTechnicianResponse(doc: TechnicianDocument): TechnicianResponse {
+export function toTechnicianResponse(doc: TechnicianRecord): TechnicianResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     firstName: doc.firstName,
     lastName: doc.lastName,
@@ -13,8 +13,8 @@ export function toTechnicianResponse(doc: TechnicianDocument): TechnicianRespons
     status: doc.status as TechnicianStatus,
     userId: doc.userId,
     calendarColor: doc.calendarColor,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

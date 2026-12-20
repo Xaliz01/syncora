@@ -1,8 +1,4 @@
 import { Injectable, NotFoundException, BadRequestException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import type { Model } from "mongoose";
-import type { UserDocument } from "../driven/persistence/user.schema";
-import type { UserPreferencesDocument } from "../driven/persistence/user-preferences.schema";
 import {
   activeDocumentFilter,
   DEFAULT_USER_PREFERENCES,
@@ -12,19 +8,20 @@ import {
 } from "@planwise/shared";
 import { AbstractUserPreferencesService } from "../ports/driving/user-preferences.service.port";
 import { toUserPreferences, withOrgScopedPreferences } from "./mappers/user-preferences.mapper";
+import { AbstractUserRepository } from "../ports/driven/user.repository.port";
+import { AbstractUserPreferencesRepository } from "../ports/driven/user-preferences.repository.port";
 
 @Injectable()
 export class UserPreferencesService extends AbstractUserPreferencesService {
   constructor(
-    @InjectModel("User", "users") private readonly userModel: Model<UserDocument>,
-    @InjectModel("UserPreferences", "users")
-    private readonly preferencesModel: Model<UserPreferencesDocument>,
+    private readonly users: AbstractUserRepository,
+    private readonly preferences: AbstractUserPreferencesRepository,
   ) {
     super();
   }
 
   async getPreferences(userId: string, organizationId?: string): Promise<UserPreferencesResponse> {
-    const doc = await this.preferencesModel.findOne({ userId }).exec();
+    const doc = await this.preferences.findOne({ userId });
     if (!doc) {
       return {
         userId,
@@ -41,7 +38,7 @@ export class UserPreferencesService extends AbstractUserPreferencesService {
     userId: string,
     body: UpdateUserPreferencesBody,
   ): Promise<UserPreferencesResponse> {
-    const user = await this.userModel.findOne({ _id: userId, ...activeDocumentFilter }).exec();
+    const user = await this.users.findOne({ _id: userId, ...activeDocumentFilter });
     if (!user) throw new NotFoundException("User not found");
 
     const orgId = body.organizationId?.trim();
@@ -128,9 +125,7 @@ export class UserPreferencesService extends AbstractUserPreferencesService {
       $setOnInsert.setupGuideDismissedOrganizationIds = [];
     }
 
-    const doc = await this.preferencesModel
-      .findOneAndUpdate({ userId }, update, { upsert: true, new: true })
-      .exec();
+    const doc = await this.preferences.findOneAndUpdate({ userId }, update, { upsert: true });
 
     return {
       userId: doc!.userId,

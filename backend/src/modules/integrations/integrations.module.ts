@@ -16,7 +16,12 @@ import {
 } from "./driven/persistence/integration.schema";
 import { CronRunSchema } from "./driven/persistence/cron-run.schema";
 import { CronRunRecorder } from "./domain/cron-run.recorder";
-
+import { AbstractCronRunRepository } from "./ports/driven/cron-run.repository.port";
+import { MongoCronRunRepository } from "./driven/persistence/cron-run.mongo.repository";
+import { AbstractIntegrationCredentialRepository } from "./ports/driven/integration-credential.repository.port";
+import { MongoIntegrationCredentialRepository } from "./driven/persistence/integration-credential.mongo.repository";
+import { AbstractIntegrationSyncRepository } from "./ports/driven/integration-sync.repository.port";
+import { MongoIntegrationSyncRepository } from "./driven/persistence/integration-sync.mongo.repository";
 @Module({
   imports: [
     HttpModule.register({ timeout: 30000, maxRedirects: 0 }),
@@ -30,6 +35,12 @@ import { CronRunRecorder } from "./domain/cron-run.recorder";
     ),
   ],
   providers: [
+    { provide: AbstractCronRunRepository, useClass: MongoCronRunRepository },
+    {
+      provide: AbstractIntegrationCredentialRepository,
+      useClass: MongoIntegrationCredentialRepository,
+    },
+    { provide: AbstractIntegrationSyncRepository, useClass: MongoIntegrationSyncRepository },
     PennylaneBillingAdapter,
     QontoBillingAdapter,
     DemoBillingAdapter,
@@ -52,4 +63,4 @@ import { CronRunRecorder } from "./domain/cron-run.recorder";
   ],
   exports: [AbstractIntegrationsService, CronRunRecorder],
 })
-export class IntegrationsDomainModule {}
+export class IntegrationsModule {}

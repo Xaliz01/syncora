@@ -7,7 +7,7 @@ describe("confirmFieldReport", () => {
   const interventionId = "64b1c0c0c0c0c0c0c0c0c0c2";
 
   function serviceWith(doc: unknown) {
-    const findOneAndUpdate = jest.fn().mockReturnValue({ exec: async () => doc });
+    const findOneAndUpdate = jest.fn().mockResolvedValue(doc);
     const interventions = new InterventionsService(
       { findOneAndUpdate } as never,
       {} as never,
@@ -19,7 +19,7 @@ describe("confirmFieldReport", () => {
 
   it("stores the confirmed text without changing the intervention status", async () => {
     const saved = {
-      _id: { toString: () => interventionId },
+      id: interventionId,
       organizationId,
       caseId: "64b1c0c0c0c0c0c0c0c0c0c3",
       title: "Fuite",
@@ -28,7 +28,6 @@ describe("confirmFieldReport", () => {
       fieldReport: "Le groupe de sécurité a été remplacé.",
       fieldReportConfirmedAt: new Date("2026-11-12T12:00:00.000Z"),
       isTestData: false,
-      get: () => undefined,
     };
     const { interventions, findOneAndUpdate } = serviceWith(saved);
     const result = await interventions.confirmFieldReport(

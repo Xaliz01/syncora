@@ -1,12 +1,12 @@
+import type { CaseRecord } from "../../ports/driven/case.record";
 import type {
   CaseAssignee,
   CaseResponse,
   CaseSummaryResponse,
   DashboardTodoCaseItem,
 } from "@planwise/shared";
-import type { CaseDocument } from "../../driven/persistence/case.schema";
 
-export function resolveAssignees(doc: CaseDocument): CaseAssignee[] {
+export function resolveAssignees(doc: CaseRecord): CaseAssignee[] {
   const list = doc.assignees ?? [];
   if (list.length > 0) {
     return list.map((a) => ({ userId: a.userId, name: a.name }));
@@ -22,14 +22,14 @@ export function resolveAssignees(doc: CaseDocument): CaseAssignee[] {
   return [];
 }
 
-export function computeProgress(doc: CaseDocument): number {
+export function computeProgress(doc: CaseRecord): number {
   const allTodos = doc.steps.flatMap((s) => s.todos);
   if (allTodos.length === 0) return 0;
   const done = allTodos.filter((t) => t.status === "done" || t.status === "skipped").length;
   return Math.round((done / allTodos.length) * 100);
 }
 
-export function getNextTodo(doc: CaseDocument): string | undefined {
+export function getNextTodo(doc: CaseRecord): string | undefined {
   for (const step of [...doc.steps].sort((a, b) => a.order - b.order)) {
     for (const todo of step.todos) {
       if (todo.status === "pending") return todo.label;
@@ -38,9 +38,9 @@ export function getNextTodo(doc: CaseDocument): string | undefined {
   return undefined;
 }
 
-export function toCaseResponse(doc: CaseDocument): CaseResponse {
+export function toCaseResponse(doc: CaseRecord): CaseResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     templateId: doc.templateId,
     customerId: doc.customerId,
@@ -73,15 +73,15 @@ export function toCaseResponse(doc: CaseDocument): CaseResponse {
     })),
     progress: computeProgress(doc),
     interventionCount: doc.interventionCount ?? 0,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }
 
-export function toCaseSummary(doc: CaseDocument): CaseSummaryResponse {
+export function toCaseSummary(doc: CaseRecord): CaseSummaryResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     customerId: doc.customerId,
     orderGiverId: doc.orderGiverId,
@@ -99,21 +99,21 @@ export function toCaseSummary(doc: CaseDocument): CaseSummaryResponse {
     progress: computeProgress(doc),
     interventionCount: doc.interventionCount ?? 0,
     nextTodo: getNextTodo(doc),
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }
 
-export function toDashboardCaseListItem(doc: CaseDocument): DashboardTodoCaseItem {
+export function toDashboardCaseListItem(doc: CaseRecord): DashboardTodoCaseItem {
   return {
-    caseId: doc._id.toString(),
+    caseId: doc.id,
     caseTitle: doc.title,
     customerId: doc.customerId,
     customerName: undefined,
     status: doc.status,
     priority: doc.priority,
-    createdAt: doc.get("createdAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
     dueDate: doc.dueDate?.toISOString(),
   };
 }

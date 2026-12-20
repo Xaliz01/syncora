@@ -39,7 +39,7 @@ Pour **tout nouveau développement** qui touche l’UX métier (écran, menu, pa
 
 1. **`docs/product/`** — source de vérité rédigée : `routes.md` (label, href, permission), `glossary.md`, et/ou un parcours dans `journeys/*.md`.
 2. **`packages/shared/src/assistant.ts`** — `ASSISTANT_ROUTE_CATALOG` si nouvelle route proposable (whitelist + permissions).
-3. **`services/api/.../product-docs.loader.ts`** — chunks embarqués `PRODUCT_DOC_CHUNKS` (Docker n’a pas `docs/` au runtime) : **aligner le texte** sur les docs product, pas seulement un résumé trop court.
+3. **`backend/src/modules/assistant/driven/llm/product-docs.loader.ts`** — chunks embarqués `PRODUCT_DOC_CHUNKS` (Docker n’a pas `docs/` au runtime) : **aligner le texte** sur les docs product, pas seulement un résumé trop court.
 4. **Offline** — `offline-reply.ts` / FAQ si la question doit marcher sans clé LLM.
 5. **Tests** — retrieval / filtre suggestions si nouveau comportement.
 
@@ -68,7 +68,7 @@ Un objet « supprimé » est souvent encore référencé ailleurs. Règle : **re
 
 ## Migrations Mongo (migrate-mongo) — obligatoire
 
-Toute **évolution de schéma / index / données** Mongo passe par [migrate-mongo](https://github.com/seppevs/migrate-mongo), dans `services/api/migrations/<base>/`. Le boot API et worker applique chaque changelog. **Interdit** : drop/create d’index ou migration ad hoc dans `main.ts`, `OnModuleInit`, ou un helper one-shot hors changelog.
+Toute **évolution de schéma / index / données** Mongo passe par [migrate-mongo](https://github.com/seppevs/migrate-mongo), dans `backend/migrations/<base>/`. Le boot API et worker applique chaque changelog. **Interdit** : drop/create d’index ou migration ad hoc dans `main.ts`, `OnModuleInit`, ou un helper one-shot hors changelog.
 
 ### Mécanisme partagé (`@planwise/shared/nest`)
 
@@ -79,7 +79,7 @@ Toute **évolution de schéma / index / données** Mongo passe par [migrate-mong
 ### Setup
 
 1. Dépendances déjà présentes sur l’API : `migrate-mongo`, `dotenv`.
-2. `services/api/migrate-mongo-config.js` lit `MIGRATE_DATABASE` et `MONGODB_URI`.
+2. `backend/migrate-mongo-config.js` lit `MIGRATE_DATABASE` et `MONGODB_URI`.
 3. Fichiers `migrations/<base>/*.js` (CommonJS, `module.exports = { async up(db) {}, async down(db) {} }`).
 4. Le boot (`runDatabaseMigrations`) lance `migrate-mongo up` pour chaque base, avec verrou, **avant** `NestFactory.create`. Échec → `process.exit(1)`.
 5. Changelog : collection Mongo `changelog` dans la base concernée.
@@ -89,7 +89,7 @@ Toute **évolution de schéma / index / données** Mongo passe par [migrate-mong
 - Nom de fichier horodaté : `YYYYMMDDHHMMSS-description-kebab.js`.
 - Idempotence quand c’est raisonnable (ex. `dropIndex` : ignorer `IndexNotFound` / code 27).
 - Prévoir un `down` cohérent quand c’est possible.
-- Références : `services/api/migrations/`, `packages/shared/src/migrate-mongo.ts`, `deploy/README.md` § Migrations Mongo.
+- Références : `backend/migrations/`, `packages/shared/src/migrate-mongo.ts`, `deploy/README.md` § Migrations Mongo.
 
 ## Crons — suivi backoffice obligatoire
 
@@ -115,7 +115,7 @@ Contrat unique : **`limit` / `offset` + `total`** (`packages/shared/src/paginati
 
 ## Architecture — monolithe modulaire
 
-Le backend vit dans `services/api`. Trois processus partagent ce code (`PLANWISE_PROCESS`) :
+Le backend vit dans `backend/`. Trois processus partagent ce code (`PLANWISE_PROCESS`) :
 
 - `all` (défaut local) : HTTP + tous les crons
 - `api` : HTTP, sans crons
@@ -126,12 +126,13 @@ Les domaines restent hexagonaux. Ne pas recréer de microservice HTTP interne.
 
 ### Découpage par responsabilité (1 model = 1 service)
 
-- Chaque **model Mongoose** doit avoir son propre **service dédié** dans `domain/`. Ne pas regrouper plusieurs models dans un seul service.
-- Chaque service doit étendre un **port abstrait** (`domain/ports/*.service.port.ts`) — classe abstraite définissant le contrat public.
-- Le **controller** injecte les ports abstraits (pas les implémentations concrètes).
-- Le **module** lie chaque port abstrait à son implémentation : `{ provide: AbstractXxxService, useClass: XxxService }`.
+- Chaque **model Mongoose** doit avoir son propre **service dédié** dans `modules/<contexte>/domain/`. Ne pas regrouper plusieurs models dans un seul service.
+- Chaque service doit étendre un **port driving** (`ports/driving/*.service.port.ts`) — classe abstraite définissant le contrat public.
+- Le **controller** injecte les ports driving (pas les implémentations concrètes).
+- Le **core module** lie chaque port driving à son implémentation et chaque port driven à son adapter Mongo : `{ provide: AbstractXxxService, useClass: XxxService }`.
+- Le domaine n’importe pas Mongoose : la persistance passe par un port driven (`ports/driven/*.repository.port.ts`) et un adapter dans `driven/persistence/`.
 
-Exemples de référence dans `services/api` :
+Exemples de référence dans `backend/` :
 - cases : `CasesService`, `InterventionsService`, `QuotesService`, `CommentsService`, `CaseHistoryService`, `CaseTemplatesService`, `DashboardService`
 - stock : `ArticleStockService`, `PrestationService`, `StockLocationService`
 - users : `UsersService`, `UserSessionsService`, `UserPreferencesService`, `ProspectOutreachService`, `ImpersonationAuditService`
@@ -140,12 +141,12 @@ Exemples de référence dans `services/api` :
 
 - Les méthodes de mapping (`to*Response`, `to*Summary`) doivent être des **fonctions exportées** dans `domain/mappers/*.mapper.ts`, pas des méthodes privées de service.
 - Un mapper par entité : `case.mapper.ts`, `intervention.mapper.ts`, `quote.mapper.ts`, etc.
-- Les mappers sont des **fonctions pures** (pas de `this`, pas de dépendance injectable) : `(doc: XxxDocument) => XxxResponse`.
+- Les mappers sont des **fonctions pures** (pas de `this`, pas de dépendance injectable) : `(record: XxxRecord) => XxxResponse`.
 - Les services importent et appellent ces fonctions au lieu de `this.toXxxResponse()`.
 
 ### Helpers partagés
 
-- Les utilitaires réutilisables entre domaines de `services/api` vont dans `domain/utils.ts` (ex. `isDuplicateKeyError`).
+- Les utilitaires réutilisables entre domaines de `backend/` vont dans le `domain/` du module (ex. `isDuplicateKeyError`).
 - Les utilitaires de validation dans `domain/utils/validation.utils.ts` si nécessaire.
 
 ## Appels entre domaines
@@ -153,7 +154,7 @@ Exemples de référence dans `services/api` :
 - Les domaines s’appellent par **injection de port**, pas par HTTP interne.
 - `HttpService` reste réservé aux API externes (Pappers, SIRET, géocodage BAN, S3 distant).
 - Ne pas réintroduire `SERVICE_URLS` ni `OrganizationScopedHttpClient` pour un domaine Planwise.
-- Chaque controller HTTP dépend d’un **port abstrait** dans `domain/ports/`.
+- Chaque controller HTTP dépend d’un **port driving** dans `ports/driving/`.
 
 ## Qualité
 

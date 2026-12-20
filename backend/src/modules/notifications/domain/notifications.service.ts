@@ -1,21 +1,17 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import type {
   CreateNotificationBody,
   NotificationListResponse,
   NotificationResponse,
 } from "@planwise/shared";
-import type { NotificationDocument } from "../driven/persistence/notification.schema";
 import { AbstractNotificationsService } from "../ports/driving/notifications.service.port";
 import { toNotificationResponse } from "./mappers/notification.mapper";
+import { AbstractNotificationRepository } from "../ports/driven/notification.repository.port";
+import type { NotificationRecord } from "../ports/driven/notification.record";
 
 @Injectable()
 export class NotificationsService extends AbstractNotificationsService {
-  constructor(
-    @InjectModel("Notification", "notifications")
-    private readonly notificationModel: Model<NotificationDocument>,
-  ) {
+  constructor(private readonly notifications: AbstractNotificationRepository) {
     super();
   }
 
@@ -26,7 +22,7 @@ export class NotificationsService extends AbstractNotificationsService {
     const recipientIds = userIds.filter((id) => id !== body.actorId);
     if (recipientIds.length === 0) return [];
 
-    const docs = await this.notificationModel.insertMany(
+    const docs = await this.notifications.insertMany(
       recipientIds.map((userId) => ({
         organizationId: body.organizationId,
         userId,
@@ -44,7 +40,7 @@ export class NotificationsService extends AbstractNotificationsService {
       })),
     );
 
-    return docs.map((d) => toNotificationResponse(d as NotificationDocument));
+    return docs.map((d) => toNotificationResponse(d as NotificationRecord));
   }
 
   async listForUser(
@@ -53,12 +49,11 @@ export class NotificationsService extends AbstractNotificationsService {
     limit = 50,
   ): Promise<NotificationListResponse> {
     const [notifications, unreadCount] = await Promise.all([
-      this.notificationModel
-        .find({ userId, organizationId })
-        .sort({ createdAt: -1 })
-        .limit(limit)
-        .exec(),
-      this.notificationModel.countDocuments({ userId, organizationId, read: false }),
+      this.notifications.find(
+        { userId, organizationId },
+        { sort: { createdAt: -1 }, limit: limit },
+      ),
+      this.notifications.count({ userId, organizationId, read: false }),
     ]);
 
     return {
@@ -68,22 +63,24 @@ export class NotificationsService extends AbstractNotificationsService {
   }
 
   async markAsRead(notificationId: string, userId: string): Promise<NotificationResponse> {
-    const doc = await this.notificationModel
-      .findOneAndUpdate({ _id: notificationId, userId }, { $set: { read: true } }, { new: true })
-      .exec();
+    const doc = await this.notifications.findOneAndUpdate(
+      { _id: notificationId, userId },
+      { $set: { read: true } },
+    );
     if (!doc) throw new NotFoundException("Notification not found");
     return toNotificationResponse(doc);
   }
 
   async markAllAsRead(userId: string, organizationId: string): Promise<{ updated: number }> {
-    const result = await this.notificationModel
-      .updateMany({ userId, organizationId, read: false }, { $set: { read: true } })
-      .exec();
+    const result = await this.notifications.updateMany(
+      { userId, organizationId, read: false },
+      { $set: { read: true } },
+    );
     return { updated: result.modifiedCount };
   }
 
   async getUnreadCount(userId: string, organizationId: string): Promise<{ count: number }> {
-    const count = await this.notificationModel.countDocuments({
+    const count = await this.notifications.count({
       userId,
       organizationId,
       read: false,

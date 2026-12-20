@@ -1,25 +1,23 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   activeDocumentFilter,
   type InterventionPrestationUsageResponse,
   type InterventionPrestationUsagesListResponse,
   type SetInterventionPrestationUsagesBody,
 } from "@planwise/shared";
-import type { InterventionPrestationUsageDocument } from "../driven/persistence/intervention-prestation-usage.schema";
-import type { PrestationDocument } from "../driven/persistence/prestation.schema";
 import { AbstractInterventionPrestationUsageService } from "../ports/driving/intervention-prestation-usage.service.port";
 import { toInterventionPrestationUsageResponse } from "./mappers/intervention-prestation-usage.mapper";
 import { ensureNonNegativeNumber } from "./utils/validation.utils";
+import { AbstractInterventionPrestationUsageRepository } from "../ports/driven/intervention-prestation-usage.repository.port";
+import { AbstractPrestationRepository } from "../ports/driven/prestation.repository.port";
+import type { PrestationRecord } from "../ports/driven/prestation.record";
+import type { InterventionPrestationUsageRecord } from "../ports/driven/intervention-prestation-usage.record";
 
 @Injectable()
 export class InterventionPrestationUsageService extends AbstractInterventionPrestationUsageService {
   constructor(
-    @InjectModel("InterventionPrestationUsage", "stock")
-    private readonly usageModel: Model<InterventionPrestationUsageDocument>,
-    @InjectModel("Prestation", "stock")
-    private readonly prestationModel: Model<PrestationDocument>,
+    private readonly usages: AbstractInterventionPrestationUsageRepository,
+    private readonly prestations: AbstractPrestationRepository,
   ) {
     super();
   }
@@ -28,10 +26,10 @@ export class InterventionPrestationUsageService extends AbstractInterventionPres
     organizationId: string,
     interventionId: string,
   ): Promise<InterventionPrestationUsagesListResponse> {
-    const docs = await this.usageModel
-      .find({ organizationId, interventionId, ...activeDocumentFilter })
-      .sort({ updatedAt: -1 })
-      .exec();
+    const docs = await this.usages.find(
+      { organizationId, interventionId, ...activeDocumentFilter },
+      { sort: { updatedAt: -1 } },
+    );
     return { usages: await this.toResponses(organizationId, docs) };
   }
 
@@ -39,10 +37,10 @@ export class InterventionPrestationUsageService extends AbstractInterventionPres
     organizationId: string,
     caseId: string,
   ): Promise<InterventionPrestationUsagesListResponse> {
-    const docs = await this.usageModel
-      .find({ organizationId, caseId, ...activeDocumentFilter })
-      .sort({ updatedAt: -1 })
-      .exec();
+    const docs = await this.usages.find(
+      { organizationId, caseId, ...activeDocumentFilter },
+      { sort: { updatedAt: -1 } },
+    );
     return { usages: await this.toResponses(organizationId, docs) };
   }
 
@@ -70,7 +68,7 @@ export class InterventionPrestationUsageService extends AbstractInterventionPres
       });
     }
 
-    const existing = await this.usageModel.find({ organizationId, interventionId }).exec();
+    const existing = await this.usages.find({ organizationId, interventionId });
     const existingByPrestation = new Map(existing.map((doc) => [doc.prestationId, doc]));
     const now = new Date();
 
@@ -81,7 +79,7 @@ export class InterventionPrestationUsageService extends AbstractInterventionPres
           doc.deletedAt = now;
           doc.quantity = 0;
           if (body.caseId?.trim()) doc.caseId = body.caseId.trim();
-          await doc.save();
+          await this.usages.save(doc);
         }
         continue;
       }
@@ -89,10 +87,10 @@ export class InterventionPrestationUsageService extends AbstractInterventionPres
         doc.quantity = quantity;
         doc.deletedAt = null;
         if (body.caseId?.trim()) doc.caseId = body.caseId.trim();
-        await doc.save();
+        await this.usages.save(doc);
         continue;
       }
-      await this.usageModel.create({
+      await this.usages.create({
         organizationId,
         interventionId,
         caseId: body.caseId?.trim() || undefined,
@@ -107,7 +105,7 @@ export class InterventionPrestationUsageService extends AbstractInterventionPres
       if (doc.deletedAt) continue;
       doc.deletedAt = now;
       doc.quantity = 0;
-      await doc.save();
+      await this.usages.save(doc);
     }
 
     const listed = await this.listByIntervention(organizationId, interventionId);
@@ -118,10 +116,12 @@ export class InterventionPrestationUsageService extends AbstractInterventionPres
     organizationId: string,
     prestationId: string,
     options: { requireActive: boolean },
-  ): Promise<PrestationDocument> {
-    const doc = await this.prestationModel
-      .findOne({ _id: prestationId, organizationId, ...activeDocumentFilter })
-      .exec();
+  ): Promise<PrestationRecord> {
+    const doc = await this.prestations.findOne({
+      _id: prestationId,
+      organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Prestation not found");
     if (options.requireActive && !doc.isActive) {
       throw new BadRequestException("Prestation is inactive");
@@ -131,14 +131,15 @@ export class InterventionPrestationUsageService extends AbstractInterventionPres
 
   private async toResponses(
     organizationId: string,
-    docs: InterventionPrestationUsageDocument[],
+    docs: InterventionPrestationUsageRecord[],
   ): Promise<InterventionPrestationUsageResponse[]> {
     if (docs.length === 0) return [];
     const prestationIds = [...new Set(docs.map((d) => d.prestationId))];
-    const prestations = await this.prestationModel
-      .find({ _id: { $in: prestationIds }, organizationId })
-      .exec();
-    const byId = new Map(prestations.map((p) => [p._id.toString(), p]));
+    const prestations = await this.prestations.find({
+      _id: { $in: prestationIds },
+      organizationId,
+    });
+    const byId = new Map(prestations.map((p) => [p.id, p]));
     return docs.map((doc) => {
       const prestation = byId.get(doc.prestationId);
       return toInterventionPrestationUsageResponse(doc, {

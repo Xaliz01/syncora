@@ -1,16 +1,16 @@
+import type { OrganizationMembershipRecord } from "../../ports/driven/organization-membership.record";
 import type { OrganizationMembershipResponse } from "@planwise/shared";
-import type { OrganizationMembershipDocument } from "../../driven/persistence/organization-membership.schema";
 
 export function toOrganizationMembershipResponse(
-  doc: OrganizationMembershipDocument,
+  doc: OrganizationMembershipRecord,
 ): OrganizationMembershipResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     userId: doc.userId,
     organizationId: doc.organizationId,
     role: doc.role as OrganizationMembershipResponse["role"],
     membershipStatus: doc.membershipStatus as OrganizationMembershipResponse["membershipStatus"],
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
   };
 }

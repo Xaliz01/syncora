@@ -1,3 +1,4 @@
+import type { MaintenanceContractRecord } from "../../ports/driven/maintenance-contract.record";
 import type {
   DashboardMaintenanceVisitItem,
   MaintenanceContractResponse,
@@ -5,18 +6,17 @@ import type {
   MaintenanceSchedulingMode,
 } from "@planwise/shared";
 import { parseMaintenanceRemindBeforeDays, parseMaintenanceSchedulingMode } from "@planwise/shared";
-import type { MaintenanceContractDocument } from "../../driven/persistence/maintenance-contract.schema";
 
-function resolveSchedulingMode(doc: MaintenanceContractDocument): MaintenanceSchedulingMode {
+function resolveSchedulingMode(doc: MaintenanceContractRecord): MaintenanceSchedulingMode {
   return parseMaintenanceSchedulingMode(doc.schedulingMode);
 }
 
-function resolveRemindBeforeDays(doc: MaintenanceContractDocument): MaintenanceRemindBeforeDays {
+function resolveRemindBeforeDays(doc: MaintenanceContractRecord): MaintenanceRemindBeforeDays {
   return parseMaintenanceRemindBeforeDays(doc.remindBeforeDays);
 }
 
 function resolveVisitHistory(
-  doc: MaintenanceContractDocument,
+  doc: MaintenanceContractRecord,
 ): MaintenanceContractResponse["visitHistory"] {
   const stored = doc.visitHistory ?? [];
   if (stored.length > 0) {
@@ -41,11 +41,11 @@ function resolveVisitHistory(
 }
 
 export function toMaintenanceContractResponse(
-  doc: MaintenanceContractDocument,
+  doc: MaintenanceContractRecord,
 ): MaintenanceContractResponse {
   const visitHistory = resolveVisitHistory(doc);
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     customerId: doc.customerId,
     siteId: doc.siteId,
@@ -68,17 +68,17 @@ export function toMaintenanceContractResponse(
     lastGeneratedInterventionId: doc.lastGeneratedInterventionId,
     visitHistory,
     notes: doc.notes,
-    createdAt: doc.createdAt.toISOString(),
-    updatedAt: doc.updatedAt.toISOString(),
+    createdAt: doc.createdAt?.toISOString() ?? "",
+    updatedAt: doc.updatedAt?.toISOString() ?? "",
   };
 }
 
 export function toDashboardMaintenanceVisitItem(
-  doc: MaintenanceContractDocument,
+  doc: MaintenanceContractRecord,
   today: string,
 ): DashboardMaintenanceVisitItem {
   return {
-    contractId: doc._id.toString(),
+    contractId: doc.id,
     title: doc.title,
     customerId: doc.customerId,
     nextDueDate: doc.nextDueDate,

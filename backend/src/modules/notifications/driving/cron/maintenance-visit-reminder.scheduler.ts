@@ -1,21 +1,19 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import type { MaintenanceContractResponse, NotificationPreferencesData } from "@planwise/shared";
 import {
   buildDefaultNotificationPreferences,
   getEnabledChannels,
   withNotificationOrganizationId,
 } from "@planwise/shared";
-import type { NotificationPreferencesDocument } from "../../driven/persistence/notification-preferences.schema";
-import type { NotificationDocument } from "../../driven/persistence/notification.schema";
 import { AbstractPushSubscriptionService } from "../../ports/driving/push-subscription.service.port";
 import { AbstractEmailService } from "../../ports/driving/email.service.port";
 import { CronRunRecorder } from "../../domain/cron-run.recorder";
 import { MaintenanceContractsService } from "../../../cases/domain/maintenance-contracts.service";
 import { AbstractUsersService } from "../../../users/ports/driving/users.service.port";
 import { SubscriptionsService } from "../../../subscriptions/domain/subscriptions.service";
+import { AbstractNotificationPreferencesRepository } from "../../ports/driven/notification-preferences.repository.port";
+import { AbstractNotificationRepository } from "../../ports/driven/notification.repository.port";
 const JOB_KEY = "notifications.maintenance-visit-reminders";
 
 @Injectable()
@@ -23,10 +21,8 @@ export class MaintenanceVisitReminderScheduler {
   private readonly logger = new Logger(MaintenanceVisitReminderScheduler.name);
 
   constructor(
-    @InjectModel("NotificationPreferences", "notifications")
-    private readonly preferencesModel: Model<NotificationPreferencesDocument>,
-    @InjectModel("Notification", "notifications")
-    private readonly notificationModel: Model<NotificationDocument>,
+    private readonly preferences: AbstractNotificationPreferencesRepository,
+    private readonly notifications: AbstractNotificationRepository,
     private readonly pushService: AbstractPushSubscriptionService,
     private readonly emailService: AbstractEmailService,
     private readonly maintenanceContracts: MaintenanceContractsService,
@@ -47,7 +43,7 @@ export class MaintenanceVisitReminderScheduler {
       const contracts = await this.fetchReminderCandidates();
       processed = contracts.length;
 
-      const allPrefs = await this.preferencesModel.find({}).exec();
+      const allPrefs = await this.preferences.find({});
       const prefsMap = new Map<string, NotificationPreferencesData>();
       for (const p of allPrefs) {
         prefsMap.set(`${p.userId}:${p.organizationId}`, p.preferences);
@@ -92,7 +88,7 @@ export class MaintenanceVisitReminderScheduler {
             if (channels.length === 0) continue;
 
             if (channels.includes("in_app")) {
-              await this.notificationModel.create({
+              await this.notifications.create({
                 organizationId: orgId,
                 userId,
                 actorId: "system",

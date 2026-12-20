@@ -4,8 +4,6 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   activeDocumentFilter,
   clampPagination,
@@ -14,9 +12,9 @@ import {
   type PrestationsListResponse,
   type UpdatePrestationBody,
 } from "@planwise/shared";
-import type { PrestationDocument } from "../driven/persistence/prestation.schema";
 import { AbstractPrestationService } from "../ports/driving/prestation.service.port";
 import { toPrestationResponse } from "./mappers/prestation.mapper";
+import { AbstractPrestationRepository } from "../ports/driven/prestation.repository.port";
 import {
   normalizeArticleReference,
   normalizeTvaRate,
@@ -26,10 +24,7 @@ import {
 
 @Injectable()
 export class PrestationService extends AbstractPrestationService {
-  constructor(
-    @InjectModel("Prestation", "stock")
-    private readonly prestationModel: Model<PrestationDocument>,
-  ) {
+  constructor(private readonly prestations: AbstractPrestationRepository) {
     super();
   }
 
@@ -42,7 +37,7 @@ export class PrestationService extends AbstractPrestationService {
     const defaultTvaRate = normalizeTvaRate(body.defaultTvaRate);
 
     try {
-      const doc = await this.prestationModel.create({
+      const doc = await this.prestations.create({
         organizationId: body.organizationId,
         name,
         reference,
@@ -93,24 +88,28 @@ export class PrestationService extends AbstractPrestationService {
       offset: filters?.offset,
     });
     const [total, docs] = await Promise.all([
-      this.prestationModel.countDocuments(query).exec(),
-      this.prestationModel.find(query).sort({ name: 1 }).skip(offset).limit(limit).exec(),
+      this.prestations.count(query),
+      this.prestations.find(query, { sort: { name: 1 }, skip: offset, limit: limit }),
     ]);
     return { prestations: docs.map((doc) => toPrestationResponse(doc)), total };
   }
 
   async getPrestation(id: string, organizationId: string): Promise<PrestationResponse> {
-    const doc = await this.prestationModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.prestations.findOne({
+      _id: id,
+      organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Prestation not found");
     return toPrestationResponse(doc);
   }
 
   async updatePrestation(id: string, body: UpdatePrestationBody): Promise<PrestationResponse> {
-    const doc = await this.prestationModel
-      .findOne({ _id: id, organizationId: body.organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.prestations.findOne({
+      _id: id,
+      organizationId: body.organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Prestation not found");
 
     if (body.name !== undefined) {
@@ -142,7 +141,7 @@ export class PrestationService extends AbstractPrestationService {
     }
 
     try {
-      await doc.save();
+      await this.prestations.save(doc);
       return toPrestationResponse(doc);
     } catch (err: unknown) {
       if (isDuplicateKeyError(err)) {
@@ -153,18 +152,15 @@ export class PrestationService extends AbstractPrestationService {
   }
 
   async deletePrestation(id: string, organizationId: string): Promise<{ deleted: true }> {
-    const doc = await this.prestationModel
-      .findOneAndUpdate(
-        { _id: id, organizationId, ...activeDocumentFilter },
-        { $set: { isActive: false, deletedAt: new Date() } },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.prestations.findOneAndUpdate(
+      { _id: id, organizationId, ...activeDocumentFilter },
+      { $set: { isActive: false, deletedAt: new Date() } },
+    );
     if (!doc) throw new NotFoundException("Prestation not found");
     return { deleted: true };
   }
 
   async purgeTestData(organizationId: string): Promise<void> {
-    await this.prestationModel.deleteMany({ organizationId, isTestData: true }).exec();
+    await this.prestations.deleteMany({ organizationId, isTestData: true });
   }
 }

@@ -4,8 +4,6 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   activeDocumentFilter,
   clampPagination,
@@ -22,22 +20,19 @@ import {
   type StartInterventionResponse,
   type UpdateInterventionBody,
 } from "@planwise/shared";
-import type { CaseDocument } from "../driven/persistence/case.schema";
-import type { InterventionDocument } from "../driven/persistence/intervention.schema";
-import type { CommentDocument } from "../driven/persistence/comment.schema";
 import { AbstractInterventionsService } from "../ports/driving/interventions.service.port";
 import { AbstractInterventionTypesService } from "../ports/driving/intervention-types.service.port";
 import { toInterventionResponse } from "./mappers/intervention.mapper";
+import { AbstractInterventionRepository } from "../ports/driven/intervention.repository.port";
+import { AbstractCaseRepository } from "../ports/driven/case.repository.port";
+import { AbstractCommentRepository } from "../ports/driven/comment.repository.port";
 
 @Injectable()
 export class InterventionsService extends AbstractInterventionsService {
   constructor(
-    @InjectModel("Intervention", "cases")
-    private readonly interventionModel: Model<InterventionDocument>,
-    @InjectModel("Case", "cases")
-    private readonly caseModel: Model<CaseDocument>,
-    @InjectModel("Comment", "cases")
-    private readonly commentModel: Model<CommentDocument>,
+    private readonly interventions: AbstractInterventionRepository,
+    private readonly cases: AbstractCaseRepository,
+    private readonly comments: AbstractCommentRepository,
     private readonly interventionTypesService: AbstractInterventionTypesService,
   ) {
     super();
@@ -62,13 +57,11 @@ export class InterventionsService extends AbstractInterventionsService {
   }
 
   async createIntervention(body: CreateInterventionBody): Promise<InterventionResponse> {
-    const caseDoc = await this.caseModel
-      .findOne({
-        _id: body.caseId,
-        organizationId: body.organizationId,
-        ...activeDocumentFilter,
-      })
-      .exec();
+    const caseDoc = await this.cases.findOne({
+      _id: body.caseId,
+      organizationId: body.organizationId,
+      ...activeDocumentFilter,
+    });
     if (!caseDoc) throw new NotFoundException("Case not found");
 
     const assigneeId = this.normalizeOptionalId(body.assigneeId);
@@ -86,7 +79,7 @@ export class InterventionsService extends AbstractInterventionsService {
       };
     }
 
-    const doc = await this.interventionModel.create({
+    const doc = await this.interventions.create({
       organizationId: body.organizationId,
       caseId: body.caseId,
       title: body.title,
@@ -102,7 +95,7 @@ export class InterventionsService extends AbstractInterventionsService {
       isTestData: body.isTestData === true,
     });
 
-    await this.caseModel.updateOne(
+    await this.cases.updateOne(
       { _id: body.caseId, ...activeDocumentFilter },
       { $inc: { interventionCount: 1 } },
     );
@@ -165,21 +158,13 @@ export class InterventionsService extends AbstractInterventionsService {
     );
 
     const [total, docs] = await Promise.all([
-      this.interventionModel.countDocuments(query).exec(),
-      this.interventionModel
-        .find(query)
-        .sort({ scheduledStart: 1 })
-        .skip(offset)
-        .limit(limit)
-        .exec(),
+      this.interventions.count(query),
+      this.interventions.find(query, { sort: { scheduledStart: 1 }, skip: offset, limit: limit }),
     ]);
 
     const caseIds = [...new Set(docs.map((d) => d.caseId))];
-    const cases = await this.caseModel
-      .find({ _id: { $in: caseIds }, ...activeDocumentFilter })
-      .select("_id title")
-      .exec();
-    const caseMap = new Map(cases.map((c) => [c._id.toString(), c.title]));
+    const cases = await this.cases.find({ _id: { $in: caseIds }, ...activeDocumentFilter });
+    const caseMap = new Map(cases.map((c) => [c.id, c.title]));
 
     return {
       interventions: docs.map((d) => toInterventionResponse(d, caseMap.get(d.caseId))),
@@ -188,14 +173,13 @@ export class InterventionsService extends AbstractInterventionsService {
   }
 
   async getIntervention(id: string, organizationId: string): Promise<InterventionResponse> {
-    const doc = await this.interventionModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.interventions.findOne({
+      _id: id,
+      organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Intervention not found");
-    const caseDoc = await this.caseModel
-      .findOne({ _id: doc.caseId, ...activeDocumentFilter })
-      .select("title")
-      .exec();
+    const caseDoc = await this.cases.findOne({ _id: doc.caseId, ...activeDocumentFilter });
     return toInterventionResponse(doc, caseDoc?.title);
   }
 
@@ -203,9 +187,11 @@ export class InterventionsService extends AbstractInterventionsService {
     id: string,
     body: UpdateInterventionBody,
   ): Promise<InterventionResponse> {
-    const existing = await this.interventionModel
-      .findOne({ _id: id, organizationId: body.organizationId, ...activeDocumentFilter })
-      .exec();
+    const existing = await this.interventions.findOne({
+      _id: id,
+      organizationId: body.organizationId,
+      ...activeDocumentFilter,
+    });
     if (!existing) throw new NotFoundException("Intervention not found");
 
     const update: Record<string, unknown> = {};
@@ -301,40 +287,34 @@ export class InterventionsService extends AbstractInterventionsService {
       return toInterventionResponse(existing);
     }
 
-    const doc = await this.interventionModel
-      .findOneAndUpdate(
-        { _id: id, organizationId: body.organizationId, ...activeDocumentFilter },
-        mongoUpdate,
-        { new: true },
-      )
-      .exec();
+    const doc = await this.interventions.findOneAndUpdate(
+      { _id: id, organizationId: body.organizationId, ...activeDocumentFilter },
+      mongoUpdate,
+    );
     if (!doc) throw new NotFoundException("Intervention not found");
-    const caseDoc = await this.caseModel
-      .findOne({ _id: doc.caseId, ...activeDocumentFilter })
-      .select("title")
-      .exec();
+    const caseDoc = await this.cases.findOne({ _id: doc.caseId, ...activeDocumentFilter });
     return toInterventionResponse(doc, caseDoc?.title);
   }
 
   async deleteIntervention(id: string, organizationId: string): Promise<{ deleted: true }> {
-    const doc = await this.interventionModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.interventions.findOne({
+      _id: id,
+      organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Intervention not found");
     const now = new Date();
-    await this.interventionModel.updateOne({ _id: id }, { $set: { deletedAt: now } });
-    await this.commentModel
-      .updateMany(
-        {
-          organizationId,
-          entityType: "intervention",
-          entityId: id,
-          ...activeDocumentFilter,
-        },
-        { $set: { deletedAt: now } },
-      )
-      .exec();
-    await this.caseModel.updateOne(
+    await this.interventions.updateOne({ _id: id }, { $set: { deletedAt: now } });
+    await this.comments.updateMany(
+      {
+        organizationId,
+        entityType: "intervention",
+        entityId: id,
+        ...activeDocumentFilter,
+      },
+      { $set: { deletedAt: now } },
+    );
+    await this.cases.updateOne(
       { _id: doc.caseId, ...activeDocumentFilter },
       { $inc: { interventionCount: -1 } },
     );
@@ -345,9 +325,11 @@ export class InterventionsService extends AbstractInterventionsService {
     id: string,
     body: StartInterventionBody,
   ): Promise<StartInterventionResponse> {
-    const doc = await this.interventionModel
-      .findOne({ _id: id, organizationId: body.organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.interventions.findOne({
+      _id: id,
+      organizationId: body.organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Intervention not found");
     if (doc.status !== "planned") {
       throw new ConflictException(
@@ -357,9 +339,9 @@ export class InterventionsService extends AbstractInterventionsService {
     const now = new Date();
     const update: Record<string, unknown> = { status: "in_progress", startedAt: now };
     if (body.location) update.startLocation = body.location;
-    await this.interventionModel.updateOne({ _id: id }, { $set: update });
+    await this.interventions.updateOne({ _id: id }, { $set: update });
     return {
-      id: doc._id.toString(),
+      id: doc.id,
       status: "in_progress",
       startedAt: now.toISOString(),
       startLocation: body.location,
@@ -370,9 +352,11 @@ export class InterventionsService extends AbstractInterventionsService {
     id: string,
     body: CompleteInterventionBody,
   ): Promise<CompleteInterventionResponse> {
-    const doc = await this.interventionModel
-      .findOne({ _id: id, organizationId: body.organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.interventions.findOne({
+      _id: id,
+      organizationId: body.organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Intervention not found");
     if (doc.status !== "in_progress") {
       throw new ConflictException(
@@ -383,9 +367,9 @@ export class InterventionsService extends AbstractInterventionsService {
     const update: Record<string, unknown> = { status: "completed", completedAt: now };
     if (body.notes !== undefined) update.notes = body.notes;
     if (body.location) update.endLocation = body.location;
-    await this.interventionModel.updateOne({ _id: id }, { $set: update });
+    await this.interventions.updateOne({ _id: id }, { $set: update });
     return {
-      id: doc._id.toString(),
+      id: doc.id,
       status: "completed",
       completedAt: now.toISOString(),
       endLocation: body.location,
@@ -396,9 +380,11 @@ export class InterventionsService extends AbstractInterventionsService {
     id: string,
     body: SignInterventionBody,
   ): Promise<SignInterventionResponse> {
-    const doc = await this.interventionModel
-      .findOne({ _id: id, organizationId: body.organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.interventions.findOne({
+      _id: id,
+      organizationId: body.organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Intervention not found");
     if (doc.status !== "completed") {
       throw new ConflictException(
@@ -409,7 +395,7 @@ export class InterventionsService extends AbstractInterventionsService {
       throw new ConflictException("Intervention already signed");
     }
     const now = new Date();
-    await this.interventionModel.updateOne(
+    await this.interventions.updateOne(
       { _id: id },
       {
         $set: {
@@ -420,7 +406,7 @@ export class InterventionsService extends AbstractInterventionsService {
       },
     );
     return {
-      id: doc._id.toString(),
+      id: doc.id,
       signatoryName: body.signatoryName,
       signedAt: now.toISOString(),
     };
@@ -430,32 +416,29 @@ export class InterventionsService extends AbstractInterventionsService {
     id: string,
     organizationId: string,
   ): Promise<{ signatureData?: string; signatoryName?: string }> {
-    const doc = await this.interventionModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .select("signatureData signatoryName")
-      .exec();
+    const doc = await this.interventions.findOne({
+      _id: id,
+      organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Intervention not found");
     return { signatureData: doc.signatureData, signatoryName: doc.signatoryName };
   }
 
   async listUpcomingInterventions(from: string, to: string): Promise<InterventionResponse[]> {
-    const docs = await this.interventionModel
-      .find({
+    const docs = await this.interventions.find(
+      {
         ...activeDocumentFilter,
         status: "planned",
         assigneeId: { $ne: null, $exists: true },
         scheduledStart: { $gte: new Date(from), $lte: new Date(to) },
-      })
-      .sort({ scheduledStart: 1 })
-      .limit(500)
-      .exec();
+      },
+      { sort: { scheduledStart: 1 }, limit: 500 },
+    );
 
     const caseIds = [...new Set(docs.map((d) => d.caseId))];
-    const cases = await this.caseModel
-      .find({ _id: { $in: caseIds }, ...activeDocumentFilter })
-      .select("_id title")
-      .exec();
-    const caseMap = new Map(cases.map((c) => [c._id.toString(), c.title]));
+    const cases = await this.cases.find({ _id: { $in: caseIds }, ...activeDocumentFilter });
+    const caseMap = new Map(cases.map((c) => [c.id, c.title]));
 
     return docs.map((d) => toInterventionResponse(d, caseMap.get(d.caseId)));
   }
@@ -469,13 +452,10 @@ export class InterventionsService extends AbstractInterventionsService {
     if (text.length < 8) {
       throw new BadRequestException("Le compte-rendu est trop court pour être enregistré.");
     }
-    const doc = await this.interventionModel
-      .findOneAndUpdate(
-        { _id: id, organizationId, ...activeDocumentFilter },
-        { $set: { fieldReport: text, fieldReportConfirmedAt: new Date() } },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.interventions.findOneAndUpdate(
+      { _id: id, organizationId, ...activeDocumentFilter },
+      { $set: { fieldReport: text, fieldReportConfirmedAt: new Date() } },
+    );
     if (!doc) throw new NotFoundException("Intervention not found");
     return toInterventionResponse(doc);
   }

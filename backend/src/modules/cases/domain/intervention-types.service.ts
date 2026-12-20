@@ -4,8 +4,6 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   activeDocumentFilter,
   type CreateInterventionTypeBody,
@@ -17,10 +15,10 @@ import {
   assertOrganizationScopedListNest,
   assertOrganizationScopedResourceNest,
 } from "@planwise/shared/nest";
-import type { InterventionTypeDocument } from "../driven/persistence/intervention-type.schema";
 import { AbstractInterventionTypesService } from "../ports/driving/intervention-types.service.port";
 import { toInterventionTypeResponse } from "./mappers/intervention-type.mapper";
 import { isDuplicateKeyError } from "./utils";
+import { AbstractInterventionTypeRepository } from "../ports/driven/intervention-type.repository.port";
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
@@ -37,10 +35,7 @@ function normalizeColor(value: string | null | undefined): string | undefined | 
 
 @Injectable()
 export class InterventionTypesService extends AbstractInterventionTypesService {
-  constructor(
-    @InjectModel("InterventionType", "cases")
-    private readonly typeModel: Model<InterventionTypeDocument>,
-  ) {
+  constructor(private readonly types: AbstractInterventionTypeRepository) {
     super();
   }
 
@@ -49,7 +44,7 @@ export class InterventionTypesService extends AbstractInterventionTypesService {
     if (!name) throw new BadRequestException("Nom requis");
     const color = normalizeColor(body.color);
     try {
-      const doc = await this.typeModel.create({
+      const doc = await this.types.create({
         organizationId: body.organizationId,
         name,
         description: body.description?.trim() || undefined,
@@ -69,10 +64,10 @@ export class InterventionTypesService extends AbstractInterventionTypesService {
   }
 
   async list(organizationId: string): Promise<InterventionTypesListResponse> {
-    const docs = await this.typeModel
-      .find({ organizationId, ...activeDocumentFilter })
-      .sort({ name: 1 })
-      .exec();
+    const docs = await this.types.find(
+      { organizationId, ...activeDocumentFilter },
+      { sort: { name: 1 } },
+    );
     const types = assertOrganizationScopedListNest(
       organizationId,
       docs.map((d) => toInterventionTypeResponse(d)),
@@ -81,9 +76,7 @@ export class InterventionTypesService extends AbstractInterventionTypesService {
   }
 
   async getById(id: string, organizationId: string): Promise<InterventionTypeResponse> {
-    const doc = await this.typeModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.types.findOne({ _id: id, organizationId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("Type d’intervention introuvable");
     return assertOrganizationScopedResourceNest(organizationId, toInterventionTypeResponse(doc));
   }
@@ -103,13 +96,10 @@ export class InterventionTypesService extends AbstractInterventionTypesService {
       update.color = color === undefined ? null : color;
     }
     try {
-      const doc = await this.typeModel
-        .findOneAndUpdate(
-          { _id: id, organizationId: body.organizationId, ...activeDocumentFilter },
-          { $set: update },
-          { new: true },
-        )
-        .exec();
+      const doc = await this.types.findOneAndUpdate(
+        { _id: id, organizationId: body.organizationId, ...activeDocumentFilter },
+        { $set: update },
+      );
       if (!doc) throw new NotFoundException("Type d’intervention introuvable");
       return assertOrganizationScopedResourceNest(
         body.organizationId,
@@ -124,12 +114,10 @@ export class InterventionTypesService extends AbstractInterventionTypesService {
   }
 
   async remove(id: string, organizationId: string): Promise<{ deleted: true }> {
-    const result = await this.typeModel
-      .updateOne(
-        { _id: id, organizationId, ...activeDocumentFilter },
-        { $set: { deletedAt: new Date() } },
-      )
-      .exec();
+    const result = await this.types.updateOne(
+      { _id: id, organizationId, ...activeDocumentFilter },
+      { $set: { deletedAt: new Date() } },
+    );
     if (!result.matchedCount) throw new NotFoundException("Type d’intervention introuvable");
     return { deleted: true };
   }

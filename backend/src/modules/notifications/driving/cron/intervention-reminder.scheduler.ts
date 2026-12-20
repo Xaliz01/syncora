@@ -1,7 +1,5 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import type {
   InterventionResponse,
   NotificationPreferencesData,
@@ -12,9 +10,6 @@ import {
   getEnabledChannels,
   withNotificationOrganizationId,
 } from "@planwise/shared";
-import type { NotificationPreferencesDocument } from "../../driven/persistence/notification-preferences.schema";
-import type { NotificationDocument } from "../../driven/persistence/notification.schema";
-import type { SentReminderDocument } from "../../driven/persistence/sent-reminder.schema";
 import { AbstractPushSubscriptionService } from "../../ports/driving/push-subscription.service.port";
 import { AbstractEmailService } from "../../ports/driving/email.service.port";
 import { CronRunRecorder } from "../../domain/cron-run.recorder";
@@ -22,6 +17,9 @@ import { AbstractInterventionsService } from "../../../cases/ports/driving/inter
 import { AbstractTechniciansService } from "../../../technicians/ports/driving/technicians.service.port";
 import { AbstractUsersService } from "../../../users/ports/driving/users.service.port";
 import { SubscriptionsService } from "../../../subscriptions/domain/subscriptions.service";
+import { AbstractNotificationPreferencesRepository } from "../../ports/driven/notification-preferences.repository.port";
+import { AbstractNotificationRepository } from "../../ports/driven/notification.repository.port";
+import { AbstractSentReminderRepository } from "../../ports/driven/sent-reminder.repository.port";
 const JOB_KEY = "notifications.intervention-reminders";
 
 @Injectable()
@@ -29,12 +27,9 @@ export class InterventionReminderScheduler {
   private readonly logger = new Logger(InterventionReminderScheduler.name);
 
   constructor(
-    @InjectModel("NotificationPreferences", "notifications")
-    private readonly preferencesModel: Model<NotificationPreferencesDocument>,
-    @InjectModel("Notification", "notifications")
-    private readonly notificationModel: Model<NotificationDocument>,
-    @InjectModel("SentReminder", "notifications")
-    private readonly sentReminderModel: Model<SentReminderDocument>,
+    private readonly preferences: AbstractNotificationPreferencesRepository,
+    private readonly notifications: AbstractNotificationRepository,
+    private readonly sentReminders: AbstractSentReminderRepository,
     private readonly pushService: AbstractPushSubscriptionService,
     private readonly emailService: AbstractEmailService,
     private readonly interventions: AbstractInterventionsService,
@@ -52,7 +47,7 @@ export class InterventionReminderScheduler {
     let skipped = 0;
 
     try {
-      const allPrefs = await this.preferencesModel.find({}).exec();
+      const allPrefs = await this.preferences.find({});
       const prefsMap = new Map<string, NotificationPreferencesData>();
       for (const p of allPrefs) {
         prefsMap.set(`${p.userId}:${p.organizationId}`, p.preferences);
@@ -198,10 +193,7 @@ export class InterventionReminderScheduler {
     userId: string,
     leadTime: number,
   ): Promise<boolean> {
-    const existing = await this.sentReminderModel
-      .findOne({ interventionId, userId, leadTime })
-      .lean()
-      .exec();
+    const existing = await this.sentReminders.findOne({ interventionId, userId, leadTime });
     return !!existing;
   }
 
@@ -210,13 +202,11 @@ export class InterventionReminderScheduler {
     userId: string,
     leadTime: number,
   ): Promise<void> {
-    await this.sentReminderModel
-      .updateOne(
-        { interventionId, userId, leadTime },
-        { $setOnInsert: { interventionId, userId, leadTime } },
-        { upsert: true },
-      )
-      .exec();
+    await this.sentReminders.updateOne(
+      { interventionId, userId, leadTime },
+      { $setOnInsert: { interventionId, userId, leadTime } },
+      { upsert: true },
+    );
   }
 
   private async organizationHasActiveSubscription(organizationId: string): Promise<boolean> {
@@ -249,7 +239,7 @@ export class InterventionReminderScheduler {
     userId: string,
     organizationId: string,
   ): Promise<void> {
-    await this.notificationModel.create({
+    await this.notifications.create({
       organizationId,
       userId,
       actorId: "system",

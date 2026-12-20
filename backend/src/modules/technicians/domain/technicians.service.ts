@@ -4,9 +4,6 @@ import {
   BadRequestException,
   ConflictException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
-import type { TechnicianDocument } from "../driven/persistence/technician.schema";
 import {
   activeDocumentFilter,
   type CreateTechnicianBody,
@@ -15,18 +12,16 @@ import {
 } from "@planwise/shared";
 import { toTechnicianResponse } from "./mappers/technician.mapper";
 import { AbstractTechniciansService } from "../ports/driving/technicians.service.port";
+import { AbstractTechnicianRepository } from "../ports/driven/technician.repository.port";
 
 @Injectable()
 export class TechniciansService extends AbstractTechniciansService {
-  constructor(
-    @InjectModel("Technician", "technicians")
-    private readonly technicianModel: Model<TechnicianDocument>,
-  ) {
+  constructor(private readonly technicians: AbstractTechnicianRepository) {
     super();
   }
 
   async createTechnician(body: CreateTechnicianBody): Promise<TechnicianResponse> {
-    const doc = await this.technicianModel.create({
+    const doc = await this.technicians.create({
       organizationId: body.organizationId,
       firstName: body.firstName,
       lastName: body.lastName,
@@ -47,9 +42,11 @@ export class TechniciansService extends AbstractTechniciansService {
     technicianId: string,
     body: UpdateTechnicianBody,
   ): Promise<TechnicianResponse> {
-    const doc = await this.technicianModel
-      .findOne({ _id: technicianId, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.technicians.findOne({
+      _id: technicianId,
+      organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) {
       throw new NotFoundException("Technicien introuvable");
     }
@@ -66,14 +63,16 @@ export class TechniciansService extends AbstractTechniciansService {
         doc.calendarColor = this.validateCalendarColor(body.calendarColor);
       }
     }
-    await doc.save();
+    await this.technicians.save(doc);
     return toTechnicianResponse(doc);
   }
 
   async getTechnician(organizationId: string, technicianId: string): Promise<TechnicianResponse> {
-    const doc = await this.technicianModel
-      .findOne({ _id: technicianId, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.technicians.findOne({
+      _id: technicianId,
+      organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) {
       throw new NotFoundException("Technicien introuvable");
     }
@@ -81,20 +80,18 @@ export class TechniciansService extends AbstractTechniciansService {
   }
 
   async listTechnicians(organizationId: string): Promise<TechnicianResponse[]> {
-    const docs = await this.technicianModel
-      .find({ organizationId, ...activeDocumentFilter })
-      .sort({ createdAt: -1 })
-      .exec();
+    const docs = await this.technicians.find(
+      { organizationId, ...activeDocumentFilter },
+      { sort: { createdAt: -1 } },
+    );
     return docs.map((doc) => toTechnicianResponse(doc));
   }
 
   async deleteTechnician(organizationId: string, technicianId: string): Promise<{ deleted: true }> {
-    const result = await this.technicianModel
-      .updateOne(
-        { _id: technicianId, organizationId, ...activeDocumentFilter },
-        { $set: { deletedAt: new Date() } },
-      )
-      .exec();
+    const result = await this.technicians.updateOne(
+      { _id: technicianId, organizationId, ...activeDocumentFilter },
+      { $set: { deletedAt: new Date() } },
+    );
     if (!result.matchedCount) {
       throw new NotFoundException("Technicien introuvable");
     }
@@ -106,9 +103,11 @@ export class TechniciansService extends AbstractTechniciansService {
     technicianId: string,
     userId: string,
   ): Promise<TechnicianResponse> {
-    const doc = await this.technicianModel
-      .findOne({ _id: technicianId, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.technicians.findOne({
+      _id: technicianId,
+      organizationId,
+      ...activeDocumentFilter,
+    });
     if (!doc) {
       throw new NotFoundException("Technicien introuvable");
     }
@@ -116,22 +115,22 @@ export class TechniciansService extends AbstractTechniciansService {
       throw new BadRequestException("Ce technicien a déjà un compte utilisateur associé");
     }
 
-    const alreadyLinked = await this.technicianModel
-      .findOne({ organizationId, userId, ...activeDocumentFilter })
-      .exec();
+    const alreadyLinked = await this.technicians.findOne({
+      organizationId,
+      userId,
+      ...activeDocumentFilter,
+    });
     if (alreadyLinked) {
       throw new ConflictException("Cet utilisateur est déjà lié à un autre technicien");
     }
 
     doc.userId = userId;
-    await doc.save();
+    await this.technicians.save(doc);
     return toTechnicianResponse(doc);
   }
 
   async findByUserId(organizationId: string, userId: string): Promise<TechnicianResponse | null> {
-    const doc = await this.technicianModel
-      .findOne({ organizationId, userId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.technicians.findOne({ organizationId, userId, ...activeDocumentFilter });
     return doc ? toTechnicianResponse(doc) : null;
   }
 

@@ -1,8 +1,8 @@
+import type { InterventionPrestationUsageRecord } from "../../ports/driven/intervention-prestation-usage.record";
 import type { InterventionPrestationUsageResponse } from "@planwise/shared";
-import type { InterventionPrestationUsageDocument } from "../../driven/persistence/intervention-prestation-usage.schema";
 
 export function toInterventionPrestationUsageResponse(
-  doc: InterventionPrestationUsageDocument,
+  doc: InterventionPrestationUsageRecord,
   prestation: {
     name: string;
     reference?: string;
@@ -12,7 +12,7 @@ export function toInterventionPrestationUsageResponse(
   },
 ): InterventionPrestationUsageResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     interventionId: doc.interventionId,
     caseId: doc.caseId,
@@ -23,6 +23,6 @@ export function toInterventionPrestationUsageResponse(
     quantity: doc.quantity,
     defaultPrice: prestation.defaultPrice,
     defaultTvaRate: prestation.defaultTvaRate,
-    updatedAt: doc.get("updatedAt")?.toISOString?.() ?? undefined,
+    updatedAt: doc.updatedAt?.toISOString?.() ?? undefined,
   };
 }

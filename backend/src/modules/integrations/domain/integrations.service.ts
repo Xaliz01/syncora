@@ -1,6 +1,5 @@
+import type { IntegrationSyncRecord } from "../ports/driven/integration-sync.record";
 import { BadRequestException, Inject, Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import type {
   CaseInvoiceKind,
   CaseInvoiceSyncListResponse,
@@ -34,16 +33,14 @@ import {
 } from "@planwise/shared";
 import { AbstractIntegrationsService } from "../ports/driving/integrations.service.port";
 import {
-  IntegrationCredentialDocument,
-  IntegrationSyncDocument,
-} from "../driven/persistence/integration.schema";
-import {
   BILLING_PROVIDER_ADAPTERS,
   type BillingProviderAdapter,
 } from "../driven/providers/billing-provider.adapter";
 import { DemoBillingAdapter } from "../driven/providers/demo.billing.adapter";
 import { PennylaneBillingAdapter } from "../driven/providers/pennylane.billing.adapter";
 import { QontoBillingAdapter } from "../driven/providers/qonto.billing.adapter";
+import { AbstractIntegrationCredentialRepository } from "../ports/driven/integration-credential.repository.port";
+import { AbstractIntegrationSyncRepository } from "../ports/driven/integration-sync.repository.port";
 import {
   BILLING_PROVIDERS,
   type BillingProvider,
@@ -59,10 +56,8 @@ import {
 @Injectable()
 export class IntegrationsService extends AbstractIntegrationsService {
   constructor(
-    @InjectModel("IntegrationCredential", "integrations")
-    private readonly credentialModel: Model<IntegrationCredentialDocument>,
-    @InjectModel("IntegrationSync", "integrations")
-    private readonly syncModel: Model<IntegrationSyncDocument>,
+    private readonly credentials: AbstractIntegrationCredentialRepository,
+    private readonly syncs: AbstractIntegrationSyncRepository,
     private readonly pennylane: PennylaneBillingAdapter,
     private readonly qonto: QontoBillingAdapter,
     private readonly demo: DemoBillingAdapter,
@@ -169,14 +164,14 @@ export class IntegrationsService extends AbstractIntegrationsService {
     if (!caseId?.trim()) {
       throw new BadRequestException("caseId est requis.");
     }
-    const docs = await this.syncModel
-      .find({
+    const docs = await this.syncs.find(
+      {
         ...organizationScopeFilter(orgId),
         caseId: caseId.trim(),
         detachedAt: { $exists: false },
-      })
-      .sort({ createdAt: -1 })
-      .exec();
+      },
+      { sort: { createdAt: -1 } },
+    );
     return { invoices: docs.map((doc) => toCaseInvoiceSyncStatus(doc)) };
   }
 
@@ -204,8 +199,8 @@ export class IntegrationsService extends AbstractIntegrationsService {
     });
 
     const [total, docs] = await Promise.all([
-      this.syncModel.countDocuments(query).exec(),
-      this.syncModel.find(query).sort({ createdAt: -1 }).skip(offset).limit(limit).exec(),
+      this.syncs.count(query),
+      this.syncs.find(query, { sort: { createdAt: -1 }, skip: offset, limit: limit }),
     ]);
 
     return {
@@ -224,11 +219,7 @@ export class IntegrationsService extends AbstractIntegrationsService {
   ): Promise<OrganizationInvoiceSyncStatsResponse> {
     const orgId = requireOrganizationId(organizationId);
     const query = this.buildInvoiceSyncListQuery(orgId, filters);
-    const docs = await this.syncModel
-      .find(query)
-      .select({ remoteStatus: 1, invoiceKind: 1, amountHt: 1, draft: 1 })
-      .lean()
-      .exec();
+    const docs = await this.syncs.find(query);
 
     const byKind: Partial<Record<CaseInvoiceKind, number>> = {};
     let draftCount = 0;
@@ -369,9 +360,10 @@ export class IntegrationsService extends AbstractIntegrationsService {
     if (!caseId?.trim()) {
       throw new BadRequestException("caseId est requis.");
     }
-    const docs = await this.syncModel
-      .find({ ...organizationScopeFilter(orgId), caseId: caseId.trim() })
-      .exec();
+    const docs = await this.syncs.find({
+      ...organizationScopeFilter(orgId),
+      caseId: caseId.trim(),
+    });
     for (const doc of docs) {
       try {
         await this.refreshSyncDocument(doc);
@@ -416,12 +408,10 @@ export class IntegrationsService extends AbstractIntegrationsService {
       }
     }
 
-    await this.syncModel
-      .updateOne(
-        { _id: doc._id, ...organizationScopeFilter(orgId) },
-        { $set: { detachedAt: new Date() } },
-      )
-      .exec();
+    await this.syncs.updateOne(
+      { _id: doc.id, ...organizationScopeFilter(orgId) },
+      { $set: { detachedAt: new Date() } },
+    );
     return this.getCaseInvoiceSync(orgId, caseId);
   }
 
@@ -429,8 +419,8 @@ export class IntegrationsService extends AbstractIntegrationsService {
     const batchSize = resolveInvoiceSyncBatchSize();
     // Les plus anciennes d’abord (null / jamais syncés en tête) pour éviter la famine
     // quand le volume dépasse la taille du batch.
-    const pending = await this.syncModel
-      .find({
+    const pending = await this.syncs.find(
+      {
         caseMissingAt: { $exists: false },
         detachedAt: { $exists: false },
         $or: [
@@ -438,10 +428,9 @@ export class IntegrationsService extends AbstractIntegrationsService {
           { remoteStatus: { $in: ["draft", "finalized", "unknown", null] } },
           { remoteStatus: { $exists: false } },
         ],
-      })
-      .sort({ lastSyncedAt: 1, _id: 1 })
-      .limit(batchSize)
-      .exec();
+      },
+      { sort: { lastSyncedAt: 1, _id: 1 }, limit: batchSize },
+    );
 
     const updated: CaseInvoiceSyncStatus[] = [];
     const errors: RefreshPendingInvoiceSyncsResult["errors"] = [];
@@ -449,9 +438,7 @@ export class IntegrationsService extends AbstractIntegrationsService {
 
     // Orgs encore connectées — les syncs orphelines (provider déconnecté) ne sont pas des erreurs.
     const credentialKeys = new Set(
-      (
-        await this.credentialModel.find({}).select({ organizationId: 1, provider: 1 }).lean().exec()
-      ).map((c) => `${c.organizationId}:${c.provider}`),
+      (await this.credentials.find({})).map((c) => `${c.organizationId}:${c.provider}`),
     );
 
     for (const doc of pending) {
@@ -460,7 +447,7 @@ export class IntegrationsService extends AbstractIntegrationsService {
         skipped += 1;
         // Reculer dans la file pour ne pas monopoliser le batch à chaque cron.
         doc.lastSyncedAt = new Date();
-        await doc.save();
+        await this.syncs.save(doc);
         continue;
       }
 
@@ -473,13 +460,13 @@ export class IntegrationsService extends AbstractIntegrationsService {
         if (/n’est pas connecté/i.test(message)) {
           skipped += 1;
           doc.lastSyncedAt = new Date();
-          await doc.save();
+          await this.syncs.save(doc);
           continue;
         }
         errors.push({
           organizationId: doc.organizationId,
           caseId: doc.caseId,
-          syncId: String(doc._id),
+          syncId: doc.id,
           message,
         });
       }
@@ -492,17 +479,15 @@ export class IntegrationsService extends AbstractIntegrationsService {
     const orgId = organizationId.trim();
     const cid = caseId.trim();
     if (!orgId || !cid) return 0;
-    const result = await this.syncModel
-      .updateMany(
-        {
-          ...organizationScopeFilter(orgId),
-          caseId: cid,
-          caseMissingAt: { $exists: false },
-          detachedAt: { $exists: false },
-        },
-        { $set: { caseMissingAt: new Date(), lastSyncedAt: new Date() } },
-      )
-      .exec();
+    const result = await this.syncs.updateMany(
+      {
+        ...organizationScopeFilter(orgId),
+        caseId: cid,
+        caseMissingAt: { $exists: false },
+        detachedAt: { $exists: false },
+      },
+      { $set: { caseMissingAt: new Date(), lastSyncedAt: new Date() } },
+    );
     return result.modifiedCount ?? 0;
   }
 
@@ -512,9 +497,9 @@ export class IntegrationsService extends AbstractIntegrationsService {
     const scope = organizationScopeFilter(orgId);
     // Mode démo uniquement : ne pas toucher aux syncs / credentials Pennylane ou Qonto réels.
     await Promise.all([
-      this.syncModel.deleteMany({ ...scope, provider: "demo" }).exec(),
-      this.credentialModel.deleteMany({ ...scope, authMethod: "demo" }).exec(),
-      this.credentialModel.deleteMany({ ...scope, provider: "demo" }).exec(),
+      this.syncs.deleteMany({ ...scope, provider: "demo" }),
+      this.credentials.deleteMany({ ...scope, authMethod: "demo" }),
+      this.credentials.deleteMany({ ...scope, provider: "demo" }),
     ]);
     return { purged: true };
   }
@@ -544,8 +529,8 @@ export class IntegrationsService extends AbstractIntegrationsService {
     if (filters?.organizationId?.trim()) query.organizationId = filters.organizationId.trim();
 
     const [total, docs] = await Promise.all([
-      this.credentialModel.countDocuments(query).exec(),
-      this.credentialModel.find(query).sort({ connectedAt: -1 }).skip(offset).limit(limit).exec(),
+      this.credentials.count(query),
+      this.credentials.find(query, { sort: { connectedAt: -1 }, skip: offset, limit: limit }),
     ]);
 
     return {
@@ -576,21 +561,19 @@ export class IntegrationsService extends AbstractIntegrationsService {
     organizationId: string,
     caseId: string,
     syncId: string,
-  ): Promise<IntegrationSyncDocument> {
+  ): Promise<IntegrationSyncRecord> {
     if (!caseId?.trim()) {
       throw new BadRequestException("caseId est requis.");
     }
     if (!syncId?.trim()) {
       throw new BadRequestException("syncId est requis.");
     }
-    const doc = await this.syncModel
-      .findOne({
-        ...organizationScopeFilter(organizationId),
-        caseId: caseId.trim(),
-        _id: syncId.trim(),
-        detachedAt: { $exists: false },
-      })
-      .exec();
+    const doc = await this.syncs.findOne({
+      ...organizationScopeFilter(organizationId),
+      caseId: caseId.trim(),
+      _id: syncId.trim(),
+      detachedAt: { $exists: false },
+    });
     if (!doc) {
       throw new NotFoundException(
         "Facture d’intégration introuvable pour ce dossier. Actualisez la liste puis réessayez.",
@@ -599,7 +582,7 @@ export class IntegrationsService extends AbstractIntegrationsService {
     return doc;
   }
 
-  private async refreshSyncDocument(doc: IntegrationSyncDocument): Promise<CaseInvoiceSyncStatus> {
+  private async refreshSyncDocument(doc: IntegrationSyncRecord): Promise<CaseInvoiceSyncStatus> {
     return this.requireAdapter(doc.provider).refresh(doc);
   }
 
@@ -612,16 +595,18 @@ export class IntegrationsService extends AbstractIntegrationsService {
       if (otherProvider === keepProvider) continue;
       const adapter = this.adapters.get(otherProvider);
       if (adapter?.beforeDisconnect) {
-        const doc = await this.credentialModel
-          .findOne({ ...organizationScopeFilter(organizationId), provider: otherProvider })
-          .exec();
+        const doc = await this.credentials.findOne({
+          ...organizationScopeFilter(organizationId),
+          provider: otherProvider,
+        });
         if (doc) {
           await adapter.beforeDisconnect(doc);
         }
       }
-      await this.credentialModel
-        .deleteOne({ ...organizationScopeFilter(organizationId), provider: otherProvider })
-        .exec();
+      await this.credentials.deleteOne({
+        ...organizationScopeFilter(organizationId),
+        provider: otherProvider,
+      });
     }
   }
 }

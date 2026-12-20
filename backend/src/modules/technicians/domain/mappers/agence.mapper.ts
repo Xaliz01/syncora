@@ -1,17 +1,17 @@
+import type { AgenceRecord } from "../../ports/driven/agence.record";
 import type { AgenceResponse } from "@planwise/shared";
-import type { AgenceDocument } from "../../driven/persistence/agence.schema";
 
-export function toAgenceResponse(doc: AgenceDocument): AgenceResponse {
+export function toAgenceResponse(doc: AgenceRecord): AgenceResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     name: doc.name,
     address: doc.address,
     city: doc.city,
     postalCode: doc.postalCode,
     phone: doc.phone,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

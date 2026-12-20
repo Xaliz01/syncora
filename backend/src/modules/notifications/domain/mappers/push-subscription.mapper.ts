@@ -1,14 +1,12 @@
+import type { PushSubscriptionRecord } from "../../ports/driven/push-subscription.record";
 import type { PushSubscriptionResponse } from "@planwise/shared";
-import type { PushSubscriptionDocument } from "../../driven/persistence/push-subscription.schema";
 
-export function toPushSubscriptionResponse(
-  doc: PushSubscriptionDocument,
-): PushSubscriptionResponse {
+export function toPushSubscriptionResponse(doc: PushSubscriptionRecord): PushSubscriptionResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     userId: doc.userId,
     organizationId: doc.organizationId,
     endpoint: doc.endpoint,
-    createdAt: doc.get("createdAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
   };
 }

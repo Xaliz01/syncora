@@ -1,11 +1,11 @@
+import type { EmailTemplateRecord } from "../ports/driven/email-template.record";
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model, Types } from "mongoose";
+import { isMongoId } from "../../../shared/domain/mongo-id";
 import type {
   CreatePlatformEmailTemplateBody,
   PlatformEmailTemplate,
@@ -15,8 +15,8 @@ import type {
 } from "@planwise/shared";
 import { isPlatformEmailTemplatePurpose } from "@planwise/shared";
 import { AbstractEmailTemplatesService } from "../ports/driving/email-templates.service.port";
-import { EmailTemplateDocument } from "../driven/persistence/email-template.schema";
 import { toPlatformEmailTemplate } from "./mappers/email-template.mapper";
+import { AbstractEmailTemplateRepository } from "../ports/driven/email-template.repository.port";
 
 function isDuplicateKeyError(err: unknown): boolean {
   return Boolean(
@@ -26,10 +26,7 @@ function isDuplicateKeyError(err: unknown): boolean {
 
 @Injectable()
 export class EmailTemplatesService extends AbstractEmailTemplatesService {
-  constructor(
-    @InjectModel("EmailTemplate", "users")
-    private readonly emailTemplateModel: Model<EmailTemplateDocument>,
-  ) {
+  constructor(private readonly emailTemplates: AbstractEmailTemplateRepository) {
     super();
   }
 
@@ -37,7 +34,7 @@ export class EmailTemplatesService extends AbstractEmailTemplatesService {
     purpose?: PlatformEmailTemplatePurpose;
   }): Promise<PlatformEmailTemplatesListResponse> {
     const filter = options?.purpose ? { purpose: options.purpose } : {};
-    const docs = await this.emailTemplateModel.find(filter).sort({ isDefault: -1, name: 1 }).exec();
+    const docs = await this.emailTemplates.find(filter, { sort: { isDefault: -1, name: 1 } });
     return {
       templates: docs.map(toPlatformEmailTemplate),
       total: docs.length,
@@ -65,7 +62,7 @@ export class EmailTemplatesService extends AbstractEmailTemplatesService {
     if (makeDefault) {
       await this.clearDefault(body.purpose);
     } else {
-      const hasDefault = await this.emailTemplateModel.exists({
+      const hasDefault = await this.emailTemplates.exists({
         purpose: body.purpose,
         isDefault: true,
       });
@@ -76,7 +73,7 @@ export class EmailTemplatesService extends AbstractEmailTemplatesService {
     }
 
     try {
-      const doc = await this.emailTemplateModel.create({
+      const doc = await this.emailTemplates.create({
         name,
         purpose: body.purpose,
         subject,
@@ -122,7 +119,7 @@ export class EmailTemplatesService extends AbstractEmailTemplatesService {
     }
 
     if (body.isDefault === true) {
-      await this.clearDefault(doc.purpose, doc._id.toString());
+      await this.clearDefault(doc.purpose, doc.id);
       doc.isDefault = true;
     } else if (body.isDefault === false && doc.isDefault) {
       throw new BadRequestException(
@@ -131,7 +128,7 @@ export class EmailTemplatesService extends AbstractEmailTemplatesService {
     }
 
     try {
-      await doc.save();
+      await this.emailTemplates.save(doc);
     } catch (err) {
       if (isDuplicateKeyError(err)) {
         throw new ConflictException("Un contenu avec ce nom existe déjà pour ce type");
@@ -144,9 +141,9 @@ export class EmailTemplatesService extends AbstractEmailTemplatesService {
   async remove(id: string): Promise<{ ok: true }> {
     const doc = await this.findByIdOrThrow(id);
     if (doc.isDefault) {
-      const others = await this.emailTemplateModel.countDocuments({
+      const others = await this.emailTemplates.count({
         purpose: doc.purpose,
-        _id: { $ne: doc._id },
+        _id: { $ne: doc.id },
       });
       if (others === 0) {
         throw new BadRequestException("Impossible de supprimer le seul contenu de ce type");
@@ -155,31 +152,31 @@ export class EmailTemplatesService extends AbstractEmailTemplatesService {
         "Impossible de supprimer le contenu par défaut : désignez un autre défaut d’abord",
       );
     }
-    await doc.deleteOne();
+    await this.emailTemplates.deleteOne({ _id: doc.id });
     return { ok: true };
   }
 
   async setDefault(id: string): Promise<PlatformEmailTemplate> {
     const doc = await this.findByIdOrThrow(id);
-    await this.clearDefault(doc.purpose, doc._id.toString());
+    await this.clearDefault(doc.purpose, doc.id);
     doc.isDefault = true;
-    await doc.save();
+    await this.emailTemplates.save(doc);
     return toPlatformEmailTemplate(doc);
   }
 
   private async clearDefault(purpose: PlatformEmailTemplatePurpose, exceptId?: string) {
     const filter: Record<string, unknown> = { purpose, isDefault: true };
-    if (exceptId && Types.ObjectId.isValid(exceptId)) {
-      filter._id = { $ne: new Types.ObjectId(exceptId) };
+    if (exceptId && isMongoId(exceptId)) {
+      filter._id = { $ne: exceptId };
     }
-    await this.emailTemplateModel.updateMany(filter, { $set: { isDefault: false } }).exec();
+    await this.emailTemplates.updateMany(filter, { $set: { isDefault: false } });
   }
 
-  private async findByIdOrThrow(id: string): Promise<EmailTemplateDocument> {
-    if (!Types.ObjectId.isValid(id)) {
+  private async findByIdOrThrow(id: string): Promise<EmailTemplateRecord> {
+    if (!isMongoId(id)) {
       throw new NotFoundException("Contenu e-mail introuvable");
     }
-    const doc = await this.emailTemplateModel.findById(id).exec();
+    const doc = await this.emailTemplates.findById(id);
     if (!doc) throw new NotFoundException("Contenu e-mail introuvable");
     return doc;
   }

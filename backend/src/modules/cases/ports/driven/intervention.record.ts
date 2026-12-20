@@ -1,0 +1,35 @@
+import type { BillingStatus, GeoLocation, InterventionStatus } from "@planwise/shared";
+
+export type InterventionRecord = {
+  id: string;
+  organizationId: string;
+  caseId: string;
+  title: string;
+  description?: string;
+  status: InterventionStatus;
+  billingStatus: BillingStatus;
+  assigneeId?: string;
+  assigneeName?: string;
+  assignedTeamId?: string;
+  assignedTeamName?: string;
+  typeId?: string;
+  typeName?: string;
+  typeColor?: string;
+  scheduledStart?: Date;
+  scheduledEnd?: Date;
+  startedAt?: Date;
+  completedAt?: Date;
+  startLocation?: GeoLocation;
+  endLocation?: GeoLocation;
+  notes?: string;
+  fieldReport?: string;
+  fieldReportConfirmedAt?: Date;
+  signatoryName?: string;
+  signatureData?: string;
+  signedAt?: Date;
+  deletedAt?: Date | null;
+  isTestData: boolean;
+  importExternalId?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+};

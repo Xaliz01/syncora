@@ -1,9 +1,9 @@
+import type { StockMovementRecord } from "../../ports/driven/stock-movement.record";
 import type { StockMovementResponse } from "@planwise/shared";
-import type { StockMovementDocument } from "../../driven/persistence/stock-movement.schema";
 
-export function toStockMovementResponse(doc: StockMovementDocument): StockMovementResponse {
+export function toStockMovementResponse(doc: StockMovementRecord): StockMovementResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     articleId: doc.articleId,
     articleName: doc.articleName,
@@ -22,6 +22,6 @@ export function toStockMovementResponse(doc: StockMovementDocument): StockMoveme
     caseId: doc.caseId,
     actorUserId: doc.actorUserId,
     actorUserName: doc.actorUserName,
-    createdAt: doc.get("createdAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
   };
 }

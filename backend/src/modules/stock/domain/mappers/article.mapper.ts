@@ -1,5 +1,5 @@
+import type { ArticleRecord } from "../../ports/driven/article.record";
 import type { ArticleResponse, LocationStockEntry, StockStatus } from "@planwise/shared";
-import type { ArticleDocument } from "../../driven/persistence/article.schema";
 
 export function computeStockStatus(stockQuantity: number, reorderPoint: number): StockStatus {
   if (stockQuantity <= 0) return "out";
@@ -7,7 +7,7 @@ export function computeStockStatus(stockQuantity: number, reorderPoint: number):
   return "ok";
 }
 
-export function toArticleResponse(doc: ArticleDocument): ArticleResponse {
+export function toArticleResponse(doc: ArticleRecord): ArticleResponse {
   const stockStatus = computeStockStatus(doc.stockQuantity, doc.reorderPoint);
   const locationStocks: LocationStockEntry[] | undefined =
     doc.locationStocks && doc.locationStocks.length > 0
@@ -17,7 +17,7 @@ export function toArticleResponse(doc: ArticleDocument): ArticleResponse {
         }))
       : undefined;
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     name: doc.name,
     reference: doc.reference,
@@ -33,8 +33,8 @@ export function toArticleResponse(doc: ArticleDocument): ArticleResponse {
     stockStatus,
     suggestedReorderQuantity: Math.max(doc.targetStock - doc.stockQuantity, 0),
     locationStocks,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

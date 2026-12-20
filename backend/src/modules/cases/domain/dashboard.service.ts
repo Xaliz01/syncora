@@ -1,6 +1,4 @@
 import { Inject, Injectable, forwardRef } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   activeDocumentFilter,
   MAX_PAGE_LIMIT,
@@ -9,23 +7,20 @@ import {
   type DashboardTodoCaseItem,
   type DashboardTodoItem,
 } from "@planwise/shared";
-import type { CaseDocument } from "../driven/persistence/case.schema";
-import type { InterventionDocument } from "../driven/persistence/intervention.schema";
-import type { CaseTemplateDocument } from "../driven/persistence/case-template.schema";
 import { AbstractDashboardService } from "../ports/driving/dashboard.service.port";
 import { toCaseSummary, toDashboardCaseListItem } from "./mappers/case.mapper";
 import { toInterventionResponse } from "./mappers/intervention.mapper";
 import { MaintenanceContractsService } from "./maintenance-contracts.service";
+import { AbstractCaseRepository } from "../ports/driven/case.repository.port";
+import { AbstractInterventionRepository } from "../ports/driven/intervention.repository.port";
+import { AbstractCaseTemplateRepository } from "../ports/driven/case-template.repository.port";
 
 @Injectable()
 export class DashboardService extends AbstractDashboardService {
   constructor(
-    @InjectModel("Case", "cases")
-    private readonly caseModel: Model<CaseDocument>,
-    @InjectModel("Intervention", "cases")
-    private readonly interventionModel: Model<InterventionDocument>,
-    @InjectModel("CaseTemplate", "cases")
-    private readonly templateModel: Model<CaseTemplateDocument>,
+    private readonly cases: AbstractCaseRepository,
+    private readonly interventions: AbstractInterventionRepository,
+    private readonly templates: AbstractCaseTemplateRepository,
     @Inject(forwardRef(() => MaintenanceContractsService))
     private readonly maintenanceContractsService: MaintenanceContractsService,
   ) {
@@ -39,9 +34,11 @@ export class DashboardService extends AbstractDashboardService {
     templateId: string,
     todoLabel: string,
   ): Promise<DashboardTodoCaseItem[]> {
-    const template = await this.templateModel
-      .findOne({ _id: templateId, organizationId, ...activeDocumentFilter })
-      .exec();
+    const template = await this.templates.findOne({
+      _id: templateId,
+      organizationId,
+      ...activeDocumentFilter,
+    });
     if (!template) return [];
 
     let found = false;
@@ -56,8 +53,8 @@ export class DashboardService extends AbstractDashboardService {
     }
     if (!found) return [];
 
-    const cases = await this.caseModel
-      .find({
+    const cases = await this.cases.find(
+      {
         organizationId,
         templateId,
         ...activeDocumentFilter,
@@ -65,9 +62,9 @@ export class DashboardService extends AbstractDashboardService {
         "steps.todos": {
           $elemMatch: { label: todoLabel, status: "pending" },
         },
-      })
-      .sort({ createdAt: 1 })
-      .exec();
+      },
+      { sort: { createdAt: 1 } },
+    );
 
     return cases.map((c) => toDashboardCaseListItem(c));
   }
@@ -126,7 +123,7 @@ export class DashboardService extends AbstractDashboardService {
         return [];
     }
 
-    const cases = await this.caseModel.find(query).sort(sort).limit(MAX_PAGE_LIMIT).exec();
+    const cases = await this.cases.find(query, { sort: sort, limit: MAX_PAGE_LIMIT });
     return cases.map((c) => toDashboardCaseListItem(c));
   }
 
@@ -148,19 +145,18 @@ export class DashboardService extends AbstractDashboardService {
     };
 
     const [assignedCases, upcomingInterventions, completedThisWeek] = await Promise.all([
-      this.caseModel.find(assignedToUser).sort({ priority: -1, dueDate: 1 }).exec(),
-      this.interventionModel
-        .find({
+      this.cases.find(assignedToUser, { sort: { priority: -1, dueDate: 1 } }),
+      this.interventions.find(
+        {
           organizationId,
           ...activeDocumentFilter,
           $or: [{ assigneeId: userId }, { assigneeId: { $exists: false } }],
           scheduledStart: { $gte: now },
           status: { $ne: "cancelled" },
-        })
-        .sort({ scheduledStart: 1 })
-        .limit(20)
-        .exec(),
-      this.caseModel.countDocuments({
+        },
+        { sort: { scheduledStart: 1 }, limit: 20 },
+      ),
+      this.cases.count({
         organizationId,
         ...activeDocumentFilter,
         status: "completed",
@@ -174,11 +170,8 @@ export class DashboardService extends AbstractDashboardService {
     );
 
     const caseIds = [...new Set(upcomingInterventions.map((i) => i.caseId))];
-    const cases = await this.caseModel
-      .find({ _id: { $in: caseIds }, ...activeDocumentFilter })
-      .select("_id title")
-      .exec();
-    const caseMap = new Map(cases.map((c) => [c._id.toString(), c.title]));
+    const cases = await this.cases.find({ _id: { $in: caseIds }, ...activeDocumentFilter });
+    const caseMap = new Map(cases.map((c) => [c.id, c.title]));
 
     const todoWidgets = await this.computeTodoWidgets(organizationId, userId, userProfileId);
 
@@ -236,9 +229,7 @@ export class DashboardService extends AbstractDashboardService {
     userId: string,
     userProfileId?: string,
   ): Promise<DashboardTodoItem[]> {
-    const templates = await this.templateModel
-      .find({ organizationId, ...activeDocumentFilter })
-      .exec();
+    const templates = await this.templates.find({ organizationId, ...activeDocumentFilter });
 
     const todoConfigs: {
       templateId: string;
@@ -255,7 +246,7 @@ export class DashboardService extends AbstractDashboardService {
             this.isTodoVisibleToUser(todo.dashboardRule, userId, userProfileId)
           ) {
             todoConfigs.push({
-              templateId: template._id.toString(),
+              templateId: template.id,
               templateName: template.name,
               stepName: step.name,
               todoLabel: todo.label,
@@ -268,14 +259,12 @@ export class DashboardService extends AbstractDashboardService {
     if (todoConfigs.length === 0) return [];
 
     const templateIds = [...new Set(todoConfigs.map((c) => c.templateId))];
-    const activeCases = await this.caseModel
-      .find({
-        organizationId,
-        templateId: { $in: templateIds },
-        ...activeDocumentFilter,
-        status: { $nin: ["completed", "cancelled"] },
-      })
-      .exec();
+    const activeCases = await this.cases.find({
+      organizationId,
+      templateId: { $in: templateIds },
+      ...activeDocumentFilter,
+      status: { $nin: ["completed", "cancelled"] },
+    });
 
     const results: DashboardTodoItem[] = [];
     for (const config of todoConfigs) {

@@ -1,13 +1,13 @@
+import type { UserRecord } from "../../ports/driven/user.record";
 import { hasValidEmailVerificationOtp, isEmailVerified } from "./user.mapper";
-import type { UserDocument } from "../../driven/persistence/user.schema";
 
-function doc(overrides: Partial<UserDocument> = {}): UserDocument {
+function doc(overrides: Partial<UserRecord> = {}): UserRecord {
   return {
     emailVerified: false,
     emailVerificationCodeHash: "hash",
     emailVerificationExpiresAt: new Date(Date.now() + 60_000),
     ...overrides,
-  } as UserDocument;
+  } as UserRecord;
 }
 
 describe("user.mapper OTP helpers", () => {

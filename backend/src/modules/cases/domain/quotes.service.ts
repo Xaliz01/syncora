@@ -1,6 +1,4 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   activeDocumentFilter,
   type CreateQuoteBody,
@@ -9,36 +7,36 @@ import {
   type QuoteSummaryResponse,
   type UpdateQuoteBody,
 } from "@planwise/shared";
-import type { CaseDocument } from "../driven/persistence/case.schema";
-import type { QuoteDocument } from "../driven/persistence/quote.schema";
 import { AbstractQuotesService } from "../ports/driving/quotes.service.port";
 import { toQuoteResponse, toQuoteSummary } from "./mappers/quote.mapper";
 import { isDuplicateKeyError } from "./utils";
+import { AbstractQuoteRepository } from "../ports/driven/quote.repository.port";
+import { AbstractCaseRepository } from "../ports/driven/case.repository.port";
 
 const QUOTE_NUMBER_MAX_ATTEMPTS = 8;
 
 @Injectable()
 export class QuotesService extends AbstractQuotesService {
   constructor(
-    @InjectModel("Quote", "cases")
-    private readonly quoteModel: Model<QuoteDocument>,
-    @InjectModel("Case", "cases")
-    private readonly caseModel: Model<CaseDocument>,
+    private readonly quotes: AbstractQuoteRepository,
+    private readonly cases: AbstractCaseRepository,
   ) {
     super();
   }
 
   async createQuote(body: CreateQuoteBody): Promise<QuoteResponse> {
-    const caseDoc = await this.caseModel
-      .findOne({ _id: body.caseId, organizationId: body.organizationId, ...activeDocumentFilter })
-      .exec();
+    const caseDoc = await this.cases.findOne({
+      _id: body.caseId,
+      organizationId: body.organizationId,
+      ...activeDocumentFilter,
+    });
     if (!caseDoc) throw new NotFoundException("Case not found");
 
     let lastError: unknown;
     for (let attempt = 0; attempt < QUOTE_NUMBER_MAX_ATTEMPTS; attempt++) {
       try {
         const quoteNumber = await this.generateQuoteNumber(body.organizationId);
-        const doc = await this.quoteModel.create({
+        const doc = await this.quotes.create({
           organizationId: body.organizationId,
           caseId: body.caseId,
           quoteNumber,
@@ -74,27 +72,19 @@ export class QuotesService extends AbstractQuotesService {
     if (filters?.caseId) query.caseId = filters.caseId;
     if (filters?.status) query.status = filters.status;
 
-    const docs = await this.quoteModel.find(query).sort({ createdAt: -1 }).exec();
+    const docs = await this.quotes.find(query, { sort: { createdAt: -1 } });
 
     const caseIds = [...new Set(docs.map((d) => d.caseId))];
-    const cases = await this.caseModel
-      .find({ _id: { $in: caseIds }, ...activeDocumentFilter })
-      .select("_id title")
-      .exec();
-    const caseMap = new Map(cases.map((c) => [c._id.toString(), c.title]));
+    const cases = await this.cases.find({ _id: { $in: caseIds }, ...activeDocumentFilter });
+    const caseMap = new Map(cases.map((c) => [c.id, c.title]));
 
     return docs.map((d) => toQuoteSummary(d, caseMap.get(d.caseId)));
   }
 
   async getQuote(id: string, organizationId: string): Promise<QuoteResponse> {
-    const doc = await this.quoteModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.quotes.findOne({ _id: id, organizationId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("Quote not found");
-    const caseDoc = await this.caseModel
-      .findOne({ _id: doc.caseId, ...activeDocumentFilter })
-      .select("title")
-      .exec();
+    const caseDoc = await this.cases.findOne({ _id: doc.caseId, ...activeDocumentFilter });
     return toQuoteResponse(doc, caseDoc?.title);
   }
 
@@ -118,18 +108,12 @@ export class QuotesService extends AbstractQuotesService {
       }));
     }
 
-    const doc = await this.quoteModel
-      .findOneAndUpdate(
-        { _id: id, organizationId: body.organizationId, ...activeDocumentFilter },
-        { $set: update },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.quotes.findOneAndUpdate(
+      { _id: id, organizationId: body.organizationId, ...activeDocumentFilter },
+      { $set: update },
+    );
     if (!doc) throw new NotFoundException("Quote not found");
-    const caseDoc = await this.caseModel
-      .findOne({ _id: doc.caseId, ...activeDocumentFilter })
-      .select("title")
-      .exec();
+    const caseDoc = await this.cases.findOne({ _id: doc.caseId, ...activeDocumentFilter });
     return toQuoteResponse(doc, caseDoc?.title);
   }
 
@@ -139,36 +123,27 @@ export class QuotesService extends AbstractQuotesService {
     entry: QuoteEmailSendEntry,
     options?: { markSent?: boolean },
   ): Promise<QuoteResponse> {
-    const doc = await this.quoteModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.quotes.findOne({ _id: id, organizationId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("Quote not found");
     doc.emailSends = [...(doc.emailSends ?? []), entry];
     if (options?.markSent && doc.status === "draft") {
       doc.status = "sent";
     }
-    await doc.save();
-    const caseDoc = await this.caseModel
-      .findOne({ _id: doc.caseId, ...activeDocumentFilter })
-      .select("title")
-      .exec();
+    await this.quotes.save(doc);
+    const caseDoc = await this.cases.findOne({ _id: doc.caseId, ...activeDocumentFilter });
     return toQuoteResponse(doc, caseDoc?.title);
   }
 
   async deleteQuote(id: string, organizationId: string): Promise<{ deleted: true }> {
-    const doc = await this.quoteModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.quotes.findOne({ _id: id, organizationId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("Quote not found");
     if (doc.status !== "draft") {
       throw new BadRequestException("Only draft quotes can be deleted");
     }
-    const result = await this.quoteModel
-      .updateOne(
-        { _id: id, organizationId, ...activeDocumentFilter },
-        { $set: { deletedAt: new Date() } },
-      )
-      .exec();
+    const result = await this.quotes.updateOne(
+      { _id: id, organizationId, ...activeDocumentFilter },
+      { $set: { deletedAt: new Date() } },
+    );
     if (!result.matchedCount) throw new NotFoundException("Quote not found");
     return { deleted: true };
   }
@@ -177,12 +152,10 @@ export class QuotesService extends AbstractQuotesService {
   private async generateQuoteNumber(organizationId: string): Promise<string> {
     const year = new Date().getFullYear();
     const prefix = `DEV-${year}-`;
-    const latest = await this.quoteModel
-      .findOne({ organizationId, quoteNumber: { $regex: `^${prefix}` } })
-      .sort({ quoteNumber: -1 })
-      .select("quoteNumber")
-      .lean()
-      .exec();
+    const latest = await this.quotes.findOne({
+      organizationId,
+      quoteNumber: { $regex: `^${prefix}` },
+    });
 
     let next = 1;
     const current = latest?.quoteNumber;

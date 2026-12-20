@@ -25,7 +25,7 @@ Frontend drawer  →  POST /assistant/chat  →  retrieve docs/product  →  LLM
               AuthUser + pathname + permissions
 ```
 
-- **Module Nest dans `services/api`** : pas de processus séparé pour l’assistant.
+- **Module Nest dans `backend/`** : pas de processus séparé pour l’assistant.
 - **Connaissance** : Markdown versionné sous `docs/product/` (source de vérité produit).
 - **Retrieval** : V1 = recherche lexicale / chunks pré-indexés en mémoire ; V1.1 = embeddings + store (plus tard).
 
@@ -99,11 +99,11 @@ Frontend drawer  →  POST /assistant/chat  →  retrieve docs/product  →  LLM
 
 | Livrable       | Chemin (indicatif)                                                                                       |
 | -------------- | -------------------------------------------------------------------------------------------------------- |
-| Port + service | `services/api/src/domain/assistant.service.ts`                                                           |
-| Controller     | `services/api/src/presentation/http/assistant.controller.ts`                                             |
-| Module         | `services/api/src/modules/assistant.module.ts`                                                           |
-| Loader docs    | `services/api/src/infrastructure/assistant/product-docs.loader.ts`                                       |
-| Prompt         | `services/api/src/infrastructure/assistant/assistant.prompt.ts`                                          |
+| Port + service | `backend/src/modules/assistant/domain/assistant.service.ts`                                              |
+| Controller     | `backend/src/modules/assistant/driving/http/assistant.controller.ts`                                     |
+| Module         | `backend/src/modules/assistant/assistant.module.ts`                                                      |
+| Loader docs    | `backend/src/modules/assistant/driven/llm/product-docs.loader.ts`                                        |
+| Prompt         | `backend/src/modules/assistant/driven/llm/assistant.prompt.ts`                                           |
 | Tests          | `**/assistant*.spec.ts`                                                                                  |
 | Env            | `OPENAI_API_KEY` ou `ANTHROPIC_API_KEY` (+ modèle), doc dans `planwise.tech.config.yml` / `.env.example` |
 
@@ -194,7 +194,7 @@ docs/product/journeys/*.md
 docs/assistant/MVP.md          ← ce fichier
 
 packages/shared/src/assistant.ts          # T2 ✓
-services/api/.../assistant.*      # T3 ✓
+backend/src/modules/assistant/**  # T3 ✓
 apps/frontend/components/assistant/*      # T4 ✓
 apps/frontend/lib/assistant.api.ts        # T4 ✓
 apps/frontend/tests/e2e/assistant.spec.ts # T4 ✓

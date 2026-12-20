@@ -1,14 +1,11 @@
+import type { EmailTemplateRecord } from "../../ports/driven/email-template.record";
 import type { PlatformEmailTemplate } from "@planwise/shared";
-import type { EmailTemplateDocument } from "../../driven/persistence/email-template.schema";
 
-export function toPlatformEmailTemplate(doc: EmailTemplateDocument): PlatformEmailTemplate {
-  const createdAt =
-    (doc as EmailTemplateDocument & { createdAt?: Date }).createdAt?.toISOString() ??
-    new Date(0).toISOString();
-  const updatedAt =
-    (doc as EmailTemplateDocument & { updatedAt?: Date }).updatedAt?.toISOString() ?? createdAt;
+export function toPlatformEmailTemplate(doc: EmailTemplateRecord): PlatformEmailTemplate {
+  const createdAt = doc.createdAt?.toISOString() ?? new Date(0).toISOString();
+  const updatedAt = doc.updatedAt?.toISOString() ?? createdAt;
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     name: doc.name,
     purpose: doc.purpose,
     subject: doc.subject,

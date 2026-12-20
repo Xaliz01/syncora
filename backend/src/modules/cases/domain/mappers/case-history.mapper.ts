@@ -1,9 +1,9 @@
+import type { CaseHistoryRecord } from "../../ports/driven/case-history.record";
 import type { CaseHistoryEntryResponse } from "@planwise/shared";
-import type { CaseHistoryDocument } from "../../driven/persistence/case-history.schema";
 
-export function toHistoryResponse(doc: CaseHistoryDocument): CaseHistoryEntryResponse {
+export function toHistoryResponse(doc: CaseHistoryRecord): CaseHistoryEntryResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     caseId: doc.caseId,
     actorId: doc.actorId,
@@ -15,6 +15,6 @@ export function toHistoryResponse(doc: CaseHistoryDocument): CaseHistoryEntryRes
       oldValue: c.oldValue,
       newValue: c.newValue,
     })),
-    createdAt: doc.get("createdAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString() ?? "",
   };
 }

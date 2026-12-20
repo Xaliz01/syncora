@@ -1,6 +1,8 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { getModelToken } from "@nestjs/mongoose";
 import { InterventionReminderScheduler } from "../intervention-reminder.scheduler";
+import { AbstractNotificationPreferencesRepository } from "../../../ports/driven/notification-preferences.repository.port";
+import { AbstractNotificationRepository } from "../../../ports/driven/notification.repository.port";
+import { AbstractSentReminderRepository } from "../../../ports/driven/sent-reminder.repository.port";
 import { AbstractPushSubscriptionService } from "../../../ports/driving/push-subscription.service.port";
 import { AbstractEmailService } from "../../../ports/driving/email.service.port";
 import { CronRunRecorder } from "../../../domain/cron-run.recorder";
@@ -11,9 +13,9 @@ import { SubscriptionsService } from "../../../../subscriptions/domain/subscript
 
 describe("InterventionReminderScheduler", () => {
   let scheduler: InterventionReminderScheduler;
-  let mockPreferencesModel: { find: jest.Mock };
-  let mockNotificationModel: { create: jest.Mock };
-  let mockSentReminderModel: { findOne: jest.Mock; updateOne: jest.Mock };
+  let mockPreferences: { find: jest.Mock };
+  let mockNotifications: { create: jest.Mock };
+  let mockSentReminders: { findOne: jest.Mock; updateOne: jest.Mock };
   let mockInterventions: { listUpcomingInterventions: jest.Mock };
   let mockTechnicians: { getTechnician: jest.Mock; findByUserId: jest.Mock };
   let mockUsers: { findById: jest.Mock };
@@ -30,15 +32,11 @@ describe("InterventionReminderScheduler", () => {
     new Date(Date.now() + minutesFromNow * 60 * 1000).toISOString();
 
   beforeEach(async () => {
-    mockPreferencesModel = {
-      find: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue([]) }),
-    };
-    mockNotificationModel = { create: jest.fn().mockResolvedValue({}) };
-    mockSentReminderModel = {
-      findOne: jest.fn().mockReturnValue({
-        lean: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
-      }),
-      updateOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({}) }),
+    mockPreferences = { find: jest.fn().mockResolvedValue([]) };
+    mockNotifications = { create: jest.fn().mockResolvedValue({}) };
+    mockSentReminders = {
+      findOne: jest.fn().mockResolvedValue(null),
+      updateOne: jest.fn().mockResolvedValue({ matchedCount: 1 }),
     };
     mockInterventions = { listUpcomingInterventions: jest.fn().mockResolvedValue([]) };
     mockTechnicians = {
@@ -63,18 +61,9 @@ describe("InterventionReminderScheduler", () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         InterventionReminderScheduler,
-        {
-          provide: getModelToken("NotificationPreferences", "notifications"),
-          useValue: mockPreferencesModel,
-        },
-        {
-          provide: getModelToken("Notification", "notifications"),
-          useValue: mockNotificationModel,
-        },
-        {
-          provide: getModelToken("SentReminder", "notifications"),
-          useValue: mockSentReminderModel,
-        },
+        { provide: AbstractNotificationPreferencesRepository, useValue: mockPreferences },
+        { provide: AbstractNotificationRepository, useValue: mockNotifications },
+        { provide: AbstractSentReminderRepository, useValue: mockSentReminders },
         { provide: AbstractPushSubscriptionService, useValue: mockPushService },
         { provide: AbstractEmailService, useValue: mockEmailService },
         { provide: AbstractInterventionsService, useValue: mockInterventions },
@@ -108,7 +97,7 @@ describe("InterventionReminderScheduler", () => {
 
     await scheduler.checkUpcomingInterventions();
 
-    expect(mockNotificationModel.create).toHaveBeenCalledWith(
+    expect(mockNotifications.create).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: "user-1",
         organizationId: "org-1",
@@ -134,7 +123,7 @@ describe("InterventionReminderScheduler", () => {
 
     await scheduler.checkUpcomingInterventions();
 
-    expect(mockNotificationModel.create).not.toHaveBeenCalled();
+    expect(mockNotifications.create).not.toHaveBeenCalled();
   });
 
   it("should gracefully handle upstream fetch failure", async () => {

@@ -15,6 +15,18 @@ import { PrestationService } from "./domain/prestation.service";
 import { StockLocationService } from "./domain/stock-location.service";
 import { StockDataImportService } from "./domain/stock-data-import.service";
 import { InterventionPrestationUsageService } from "./domain/intervention-prestation-usage.service";
+import { AbstractArticleRepository } from "./ports/driven/article.repository.port";
+import { MongoArticleRepository } from "./driven/persistence/article.mongo.repository";
+import { AbstractInterventionPrestationUsageRepository } from "./ports/driven/intervention-prestation-usage.repository.port";
+import { MongoInterventionPrestationUsageRepository } from "./driven/persistence/intervention-prestation-usage.mongo.repository";
+import { AbstractPrestationRepository } from "./ports/driven/prestation.repository.port";
+import { MongoPrestationRepository } from "./driven/persistence/prestation.mongo.repository";
+import { AbstractStockLocationRepository } from "./ports/driven/stock-location.repository.port";
+import { MongoStockLocationRepository } from "./driven/persistence/stock-location.mongo.repository";
+import { AbstractStockMovementRepository } from "./ports/driven/stock-movement.repository.port";
+import { MongoStockMovementRepository } from "./driven/persistence/stock-movement.mongo.repository";
+import { AbstractStockGatewayService } from "./ports/driving/stock.gateway.service.port";
+import { StockGatewayService } from "./domain/stock.gateway.service";
 
 @Module({
   imports: [
@@ -30,6 +42,14 @@ import { InterventionPrestationUsageService } from "./domain/intervention-presta
     ),
   ],
   providers: [
+    { provide: AbstractArticleRepository, useClass: MongoArticleRepository },
+    {
+      provide: AbstractInterventionPrestationUsageRepository,
+      useClass: MongoInterventionPrestationUsageRepository,
+    },
+    { provide: AbstractPrestationRepository, useClass: MongoPrestationRepository },
+    { provide: AbstractStockLocationRepository, useClass: MongoStockLocationRepository },
+    { provide: AbstractStockMovementRepository, useClass: MongoStockMovementRepository },
     { provide: AbstractArticleStockService, useClass: ArticleStockService },
     { provide: AbstractPrestationService, useClass: PrestationService },
     { provide: AbstractStockLocationService, useClass: StockLocationService },
@@ -38,6 +58,7 @@ import { InterventionPrestationUsageService } from "./domain/intervention-presta
       provide: AbstractInterventionPrestationUsageService,
       useClass: InterventionPrestationUsageService,
     },
+    { provide: AbstractStockGatewayService, useClass: StockGatewayService },
   ],
   exports: [
     AbstractArticleStockService,
@@ -45,6 +66,7 @@ import { InterventionPrestationUsageService } from "./domain/intervention-presta
     AbstractStockLocationService,
     AbstractStockDataImportService,
     AbstractInterventionPrestationUsageService,
+    AbstractStockGatewayService,
   ],
 })
-export class StockDomainModule {}
+export class StockModule {}

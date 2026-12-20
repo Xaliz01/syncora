@@ -1,5 +1,5 @@
+import type { ProspectOutreachRecord } from "../../ports/driven/prospect-outreach.record";
 import type { ProspectOutreachResponse } from "@planwise/shared";
-import type { ProspectOutreachDocument } from "../../driven/persistence/prospect-outreach.schema";
 
 function toIso(value: Date | string | undefined): string {
   if (!value) return "";
@@ -7,11 +7,9 @@ function toIso(value: Date | string | undefined): string {
   return value;
 }
 
-export function toProspectOutreachResponse(
-  doc: ProspectOutreachDocument,
-): ProspectOutreachResponse {
+export function toProspectOutreachResponse(doc: ProspectOutreachRecord): ProspectOutreachResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     siren: doc.siren,
     companyName: doc.companyName,
     email: doc.email,

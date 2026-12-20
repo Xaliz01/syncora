@@ -11,6 +11,101 @@ import { PennylaneBillingAdapter } from "../../driven/providers/pennylane.billin
 import { QontoBillingAdapter } from "../../driven/providers/qonto.billing.adapter";
 import { signOAuthState } from "../oauth-state";
 
+async function unwrapQuery(value: unknown): Promise<unknown> {
+  let current: unknown = value;
+  if (current && typeof current === "object" && "then" in current) {
+    current = await current;
+  }
+  if (!current || typeof current !== "object") return current;
+  const cursor = current as Record<string, unknown>;
+  if (typeof cursor.select === "function") {
+    return unwrapQuery((cursor.select as () => unknown)());
+  }
+  if (typeof cursor.lean === "function") {
+    return unwrapQuery((cursor.lean as () => unknown)());
+  }
+  if (typeof cursor.exec === "function") {
+    return (cursor.exec as () => Promise<unknown>)();
+  }
+  return current;
+}
+
+function toRecord(doc: unknown): unknown {
+  if (!doc || typeof doc !== "object") return doc;
+  const source = doc as Record<string, unknown>;
+  if (source.id != null) return source;
+  if (source._id == null) return source;
+  return { ...source, id: String(source._id) };
+}
+
+function asRepository(model: Record<string, jest.Mock>) {
+  return {
+    findOne: async (query: unknown) => toRecord(await unwrapQuery(model.findOne(query))),
+    find: async (query: unknown, options?: { sort?: unknown; skip?: number; limit?: number }) => {
+      let cursor: unknown = model.find(query);
+      if (cursor && typeof cursor === "object") {
+        const chain = cursor as Record<string, unknown>;
+        if (options?.sort && typeof chain.sort === "function") {
+          cursor = (chain.sort as (sort: unknown) => unknown)(options.sort);
+        }
+        if (options?.skip != null && cursor && typeof cursor === "object") {
+          const skipped = cursor as Record<string, unknown>;
+          if (typeof skipped.skip === "function") {
+            cursor = (skipped.skip as (skip: number) => unknown)(options.skip);
+          }
+        }
+        if (options?.limit != null && cursor && typeof cursor === "object") {
+          const limited = cursor as Record<string, unknown>;
+          if (typeof limited.limit === "function") {
+            cursor = (limited.limit as (limit: number) => unknown)(options.limit);
+          }
+        }
+      }
+      const docs = await unwrapQuery(cursor);
+      return Array.isArray(docs) ? docs.map((doc) => toRecord(doc)) : [];
+    },
+    findOneAndUpdate: async (query: unknown, update: unknown, options?: unknown) =>
+      toRecord(await unwrapQuery(model.findOneAndUpdate(query, update, options))),
+    deleteOne: async (query: unknown) => {
+      const result = (await unwrapQuery(model.deleteOne(query))) as
+        | { deletedCount?: number }
+        | number;
+      return typeof result === "number" ? result : (result?.deletedCount ?? 0);
+    },
+    deleteMany: async (query: unknown) => {
+      const result = (await unwrapQuery(model.deleteMany(query))) as
+        | { deletedCount?: number }
+        | number;
+      return typeof result === "number" ? result : (result?.deletedCount ?? 0);
+    },
+    updateOne: async (query: unknown, update: unknown, options?: unknown) => {
+      const result = (await unwrapQuery(
+        options === undefined
+          ? model.updateOne(query, update)
+          : model.updateOne(query, update, options),
+      )) as {
+        matchedCount?: number;
+      };
+      return { matchedCount: result?.matchedCount ?? 0 };
+    },
+    updateMany: async (query: unknown, update: unknown) => {
+      const result = (await unwrapQuery(model.updateMany?.(query, update))) as {
+        modifiedCount?: number;
+      };
+      return { modifiedCount: result?.modifiedCount ?? 0 };
+    },
+    count: async (query: unknown) => {
+      const result = await unwrapQuery(model.countDocuments?.(query) ?? model.count?.(query));
+      return typeof result === "number" ? result : 0;
+    },
+    create: async (data: unknown) => toRecord(await unwrapQuery(model.create(data))),
+    save: async (record: unknown) => {
+      if (model.save) return toRecord(await unwrapQuery(model.save(record)));
+      return record;
+    },
+  };
+}
+
 describe("IntegrationsService", () => {
   const credentialModel = {
     findOne: jest.fn(),
@@ -19,6 +114,7 @@ describe("IntegrationsService", () => {
     deleteOne: jest.fn(),
     deleteMany: jest.fn(),
     updateOne: jest.fn(),
+    countDocuments: jest.fn(),
   };
   const syncModel = {
     findOne: jest.fn(),
@@ -29,7 +125,10 @@ describe("IntegrationsService", () => {
     updateOne: jest.fn(),
     updateMany: jest.fn(),
     countDocuments: jest.fn(),
+    save: jest.fn(async (record: unknown) => record),
   };
+  const credentials = asRepository(credentialModel);
+  const syncs = asRepository(syncModel);
   const httpService = {
     get: jest.fn(),
     post: jest.fn(),
@@ -40,19 +139,19 @@ describe("IntegrationsService", () => {
 
   const pennylaneAdapter = new PennylaneBillingAdapter(
     httpService as never,
-    credentialModel as never,
-    syncModel as never,
+    credentials as never,
+    syncs as never,
   );
   const qontoAdapter = new QontoBillingAdapter(
     httpService as never,
-    credentialModel as never,
-    syncModel as never,
+    credentials as never,
+    syncs as never,
   );
-  const demoAdapter = new DemoBillingAdapter(credentialModel as never, syncModel as never);
+  const demoAdapter = new DemoBillingAdapter(credentials as never, syncs as never);
 
   const service = new IntegrationsService(
-    credentialModel as never,
-    syncModel as never,
+    credentials as never,
+    syncs as never,
     pennylaneAdapter,
     qontoAdapter,
     demoAdapter,
@@ -1000,7 +1099,7 @@ describe("IntegrationsService", () => {
         expect(status.draft).toBe(false);
         expect(status.invoiceNumber).toBe("FAC-1");
         expect(status.id).toBe("sync-1");
-        expect(doc.save).toHaveBeenCalled();
+        expect(syncModel.save).toHaveBeenCalled();
       });
 
       it("refreshes a Pennylane invoice status", async () => {
@@ -1044,7 +1143,7 @@ describe("IntegrationsService", () => {
         const status = await service.refreshCaseInvoiceSync("org-1", "c1", "sync-pl");
         expect(status.remoteStatus).toBe("paid");
         expect(status.invoiceNumber).toBe("F-99");
-        expect(doc.save).toHaveBeenCalled();
+        expect(syncModel.save).toHaveBeenCalled();
       });
 
       it("detaches a cancelled invoice sync", async () => {
@@ -1221,7 +1320,7 @@ describe("IntegrationsService", () => {
         expect(result.skipped).toBe(1);
         expect(result.updated).toEqual([]);
         expect(result.errors).toEqual([]);
-        expect(save).toHaveBeenCalled();
+        expect(syncModel.save).toHaveBeenCalled();
         expect(credentialModel.findOne).not.toHaveBeenCalled();
         expect(httpService.get).not.toHaveBeenCalled();
       });
@@ -1397,7 +1496,7 @@ describe("IntegrationsService", () => {
       expect(status.draft).toBe(false);
       expect(status.provider).toBe("demo");
       expect(status.invoiceUrl).toContain("draft=0");
-      expect(doc.save).toHaveBeenCalled();
+      expect(syncModel.save).toHaveBeenCalled();
     });
 
     it("deletes a demo draft without remote call", async () => {

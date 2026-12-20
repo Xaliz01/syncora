@@ -1,33 +1,33 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { getModelToken } from "@nestjs/mongoose";
 import { NotificationPreferencesService } from "../notification-preferences.service";
 import { AbstractNotificationPreferencesService } from "../../ports/driving/notification-preferences.service.port";
+import { AbstractNotificationPreferencesRepository } from "../../ports/driven/notification-preferences.repository.port";
 import { buildDefaultNotificationPreferences } from "@planwise/shared";
+import type { NotificationPreferencesRecord } from "../../ports/driven/notification-preferences.record";
 
 describe("NotificationPreferencesService", () => {
   let service: NotificationPreferencesService;
-  let mockPreferencesModel: {
+  let preferences: {
     findOne: jest.Mock;
     findOneAndUpdate: jest.Mock;
   };
 
-  const mockPreferencesDoc = (overrides: Record<string, unknown> = {}) => ({
-    _id: { toString: () => "pref-123" },
+  const mockPreferencesDoc = (
+    overrides: Partial<NotificationPreferencesRecord> = {},
+  ): NotificationPreferencesRecord => ({
+    id: "pref-123",
     userId: "user-1",
     organizationId: "org-1",
     preferences: buildDefaultNotificationPreferences(),
-    get: jest.fn((key: string) => {
-      if (key === "createdAt") return new Date("2025-01-01");
-      if (key === "updatedAt") return new Date("2025-01-02");
-      return undefined;
-    }),
+    createdAt: new Date("2025-01-01"),
+    updatedAt: new Date("2025-01-02"),
     ...overrides,
   });
 
   beforeEach(async () => {
-    mockPreferencesModel = {
-      findOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
-      findOneAndUpdate: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
+    preferences = {
+      findOne: jest.fn().mockResolvedValue(null),
+      findOneAndUpdate: jest.fn().mockResolvedValue(null),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -36,10 +36,7 @@ describe("NotificationPreferencesService", () => {
           provide: AbstractNotificationPreferencesService,
           useClass: NotificationPreferencesService,
         },
-        {
-          provide: getModelToken("NotificationPreferences", "notifications"),
-          useValue: mockPreferencesModel,
-        },
+        { provide: AbstractNotificationPreferencesRepository, useValue: preferences },
       ],
     }).compile();
 
@@ -54,10 +51,7 @@ describe("NotificationPreferencesService", () => {
 
   describe("getPreferences", () => {
     it("should return existing preferences when found", async () => {
-      const doc = mockPreferencesDoc();
-      mockPreferencesModel.findOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(doc),
-      });
+      preferences.findOne.mockResolvedValue(mockPreferencesDoc());
 
       const result = await service.getPreferences("user-1", "org-1");
 
@@ -82,17 +76,14 @@ describe("NotificationPreferencesService", () => {
       const prefs = buildDefaultNotificationPreferences();
       prefs.reminderLeadTime = 60;
 
-      const doc = mockPreferencesDoc({ preferences: prefs });
-      mockPreferencesModel.findOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(doc),
-      });
+      preferences.findOneAndUpdate.mockResolvedValue(mockPreferencesDoc({ preferences: prefs }));
 
       const result = await service.updatePreferences("user-1", "org-1", prefs);
 
-      expect(mockPreferencesModel.findOneAndUpdate).toHaveBeenCalledWith(
+      expect(preferences.findOneAndUpdate).toHaveBeenCalledWith(
         { userId: "user-1", organizationId: "org-1" },
         { $set: { preferences: prefs } },
-        { new: true, upsert: true },
+        { upsert: true },
       );
       expect(result.preferences).toEqual(prefs);
     });

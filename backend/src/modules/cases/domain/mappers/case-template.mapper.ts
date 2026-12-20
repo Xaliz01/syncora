@@ -1,9 +1,9 @@
+import type { CaseTemplateRecord } from "../../ports/driven/case-template.record";
 import type { CaseTemplateResponse } from "@planwise/shared";
-import type { CaseTemplateDocument } from "../../driven/persistence/case-template.schema";
 
-export function toTemplateResponse(doc: CaseTemplateDocument): CaseTemplateResponse {
+export function toTemplateResponse(doc: CaseTemplateRecord): CaseTemplateResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     name: doc.name,
     description: doc.description,
@@ -24,8 +24,8 @@ export function toTemplateResponse(doc: CaseTemplateDocument): CaseTemplateRespo
           : undefined,
       })),
     })),
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

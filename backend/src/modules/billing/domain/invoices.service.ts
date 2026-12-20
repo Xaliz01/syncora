@@ -1,6 +1,4 @@
 import { BadRequestException, Injectable, Logger } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   LOCAL_INVOICE_KINDS,
   LOCAL_INVOICE_STATUSES,
@@ -31,13 +29,14 @@ import {
   parseOrganizationIdBody,
   parseOrganizationIdQuery,
 } from "@planwise/shared/nest";
-import type { InvoiceDocument } from "../driven/persistence/invoice.schema";
-import type { InvoiceSequenceDocument } from "../driven/persistence/invoice-sequence.schema";
 import { AbstractInvoicesService } from "../ports/driving/invoices.service.port";
 import { toInvoiceResponse } from "./mappers/invoice.mapper";
 import { renderInvoicePdf } from "./invoice-pdf";
 import { buildInvoiceSearchOr } from "./utils";
 import { AbstractEmailService } from "../../notifications/ports/driving/email.service.port";
+import { AbstractInvoiceRepository } from "../ports/driven/invoice.repository.port";
+import { AbstractInvoiceSequenceRepository } from "../ports/driven/invoice-sequence.repository.port";
+import type { InvoiceRecord } from "../ports/driven/invoice.record";
 
 function isKind(value: string | undefined): value is LocalInvoiceKind {
   return LOCAL_INVOICE_KINDS.includes(value as LocalInvoiceKind);
@@ -52,10 +51,8 @@ export class InvoicesService extends AbstractInvoicesService {
   private readonly logger = new Logger(InvoicesService.name);
 
   constructor(
-    @InjectModel("Invoice", "billing")
-    private readonly invoiceModel: Model<InvoiceDocument>,
-    @InjectModel("InvoiceSequence", "billing")
-    private readonly sequenceModel: Model<InvoiceSequenceDocument>,
+    private readonly invoices: AbstractInvoiceRepository,
+    private readonly sequences: AbstractInvoiceSequenceRepository,
     private readonly emailService: AbstractEmailService,
   ) {
     super();
@@ -91,7 +88,7 @@ export class InvoicesService extends AbstractInvoicesService {
     const asDraft = body.draft !== false;
     const draftNumber = asDraft ? `BROUILLON-${Date.now().toString(36).toUpperCase()}` : undefined;
 
-    const doc = await this.invoiceModel.create({
+    const doc = await this.invoices.create({
       organizationId,
       caseId,
       quoteId: body.quoteId?.trim() || undefined,
@@ -152,8 +149,8 @@ export class InvoicesService extends AbstractInvoicesService {
     if (searchOr.length > 0) query.$or = searchOr;
 
     const [docs, total] = await Promise.all([
-      this.invoiceModel.find(query).sort({ createdAt: -1 }).skip(offset).limit(limit).exec(),
-      this.invoiceModel.countDocuments(query).exec(),
+      this.invoices.find(query, { sort: { createdAt: -1 }, skip: offset, limit: limit }),
+      this.invoices.count(query),
     ]);
     const invoices = assertOrganizationScopedListNest(orgId, docs).map(toInvoiceResponse);
     return { invoices, total };
@@ -174,7 +171,7 @@ export class InvoicesService extends AbstractInvoicesService {
     doc.status = "finalized";
     doc.number = await this.allocateNumber(orgId, doc.kind);
     doc.finalizedAt = new Date();
-    await doc.save();
+    await this.invoices.save(doc);
     return toInvoiceResponse(doc);
   }
 
@@ -185,7 +182,7 @@ export class InvoicesService extends AbstractInvoicesService {
       throw new BadRequestException("Seule une facture finalisée peut être marquée payée.");
     }
     doc.status = "paid";
-    await doc.save();
+    await this.invoices.save(doc);
     return toInvoiceResponse(doc);
   }
 
@@ -205,7 +202,7 @@ export class InvoicesService extends AbstractInvoicesService {
     // Soft-delete drafts: leave the list, keep history, never touch fiscal sequences.
     doc.status = "cancelled";
     doc.deletedAt = new Date();
-    await doc.save();
+    await this.invoices.save(doc);
     return toInvoiceResponse(doc);
   }
 
@@ -229,7 +226,7 @@ export class InvoicesService extends AbstractInvoicesService {
       kind: "credit_note",
       lines: built.lines,
       amountHt: built.amountHt,
-      creditedInvoiceId: original._id.toString(),
+      creditedInvoiceId: original.id,
       customer: original.customer,
       seller: original.seller,
       draft: false,
@@ -338,7 +335,7 @@ export class InvoicesService extends AbstractInvoicesService {
       reason: sent ? undefined : reason,
     };
     doc.emailSends = [...(doc.emailSends ?? []), entry];
-    await doc.save();
+    await this.invoices.save(doc);
 
     if (!sent) {
       this.logger.warn(`Invoice email not sent (${id}): ${reason ?? "send_failed"}`);
@@ -382,18 +379,18 @@ export class InvoicesService extends AbstractInvoicesService {
     };
   }
 
-  private async requireInvoice(id: string, organizationId: string): Promise<InvoiceDocument> {
-    const doc = await this.invoiceModel.findOne({ _id: id, ...activeDocumentFilter }).exec();
+  private async requireInvoice(id: string, organizationId: string): Promise<InvoiceRecord> {
+    const doc = await this.invoices.findOne({ _id: id, ...activeDocumentFilter });
     return assertOrganizationScopedResourceNest(organizationId, doc, "Facture introuvable");
   }
 
   private async allocateNumber(organizationId: string, kind: LocalInvoiceKind): Promise<string> {
     const series = kind === "credit_note" ? "A" : "F";
     const year = new Date().getUTCFullYear();
-    const seq = await this.sequenceModel.findOneAndUpdate(
+    const seq = await this.sequences.findOneAndUpdate(
       { organizationId, series, year },
       { $inc: { lastNumber: 1 } },
-      { upsert: true, new: true },
+      { upsert: true },
     );
     const last = seq?.lastNumber ?? 1;
     return `${series}-${year}-${String(last).padStart(5, "0")}`;

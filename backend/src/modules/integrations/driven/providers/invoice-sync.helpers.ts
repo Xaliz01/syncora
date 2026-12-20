@@ -4,7 +4,7 @@ import type {
   IntegrationProvider,
   RemoteInvoiceLifecycle,
 } from "@planwise/shared";
-import { IntegrationSyncDocument } from "../persistence/integration.schema";
+import type { IntegrationSyncRecord } from "../../ports/driven/integration-sync.record";
 
 export const PENNYLANE_PROVIDER = "pennylane";
 export const QONTO_PROVIDER = "qonto";
@@ -65,15 +65,15 @@ export function resolveInvoiceSyncBatchSize(): number {
 }
 
 /** Lecture duale : nouveaux champs génériques, fallback legacy prod. */
-export function syncRemoteCustomerId(doc: IntegrationSyncDocument): string {
+export function syncRemoteCustomerId(doc: IntegrationSyncRecord): string {
   return (doc.providerCustomerId || doc.pennylaneCustomerId || "").trim();
 }
 
-export function syncRemoteInvoiceId(doc: IntegrationSyncDocument): string {
+export function syncRemoteInvoiceId(doc: IntegrationSyncRecord): string {
   return (doc.providerInvoiceId || doc.pennylaneInvoiceId || "").trim();
 }
 
-export function resolveRemoteLifecycle(doc: IntegrationSyncDocument): RemoteInvoiceLifecycle {
+export function resolveRemoteLifecycle(doc: IntegrationSyncRecord): RemoteInvoiceLifecycle {
   return (
     (doc.remoteStatus as RemoteInvoiceLifecycle | undefined) ??
     (doc.draft === false ? "finalized" : "draft")
@@ -105,24 +105,25 @@ export function invoiceMetaFromBody(body: {
 }
 
 export async function persistRemoteInvoiceState(
-  doc: IntegrationSyncDocument,
+  doc: IntegrationSyncRecord,
   state: {
     remoteStatus: RemoteInvoiceLifecycle;
     draft: boolean;
     invoiceNumber?: string;
     invoiceUrl?: string;
   },
+  save: (record: IntegrationSyncRecord) => Promise<IntegrationSyncRecord>,
 ): Promise<CaseInvoiceSyncStatus> {
   doc.remoteStatus = state.remoteStatus;
   doc.draft = state.draft;
   if (state.invoiceNumber) doc.invoiceNumber = state.invoiceNumber;
   if (state.invoiceUrl) doc.invoiceUrl = state.invoiceUrl;
   doc.lastSyncedAt = new Date();
-  await doc.save();
-  return toCaseInvoiceSyncStatus(doc);
+  const saved = await save(doc);
+  return toCaseInvoiceSyncStatus(saved);
 }
 
-export function toCaseInvoiceSyncStatus(doc: IntegrationSyncDocument): CaseInvoiceSyncStatus {
+export function toCaseInvoiceSyncStatus(doc: IntegrationSyncRecord): CaseInvoiceSyncStatus {
   const remoteStatus = resolveRemoteLifecycle(doc);
   const kind = (doc.invoiceKind as CaseInvoiceKind | undefined) || "full";
   const provider: IntegrationProvider =
@@ -132,7 +133,7 @@ export function toCaseInvoiceSyncStatus(doc: IntegrationSyncDocument): CaseInvoi
         ? "demo"
         : "pennylane";
   return {
-    id: String(doc._id),
+    id: doc.id,
     organizationId: doc.organizationId,
     provider,
     caseId: doc.caseId,

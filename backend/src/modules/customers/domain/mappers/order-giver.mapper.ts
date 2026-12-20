@@ -1,7 +1,7 @@
 import type { OrderGiverResponse } from "@planwise/shared";
-import type { OrderGiverDocument } from "../../driven/persistence/order-giver.schema";
+import type { OrderGiverRecord } from "../../ports/driven/customer.record";
 
-function orderGiverDisplayName(doc: OrderGiverDocument): string {
+function orderGiverDisplayName(doc: OrderGiverRecord): string {
   if (doc.kind === "company") {
     return doc.companyName?.trim() || "Société";
   }
@@ -9,9 +9,9 @@ function orderGiverDisplayName(doc: OrderGiverDocument): string {
   return parts.length > 0 ? parts.join(" ") : "Donneur d'ordre";
 }
 
-export function toOrderGiverResponse(doc: OrderGiverDocument): OrderGiverResponse {
+export function toOrderGiverResponse(doc: OrderGiverRecord): OrderGiverResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     kind: doc.kind,
     displayName: orderGiverDisplayName(doc),
@@ -32,8 +32,8 @@ export function toOrderGiverResponse(doc: OrderGiverDocument): OrderGiverRespons
         }
       : undefined,
     notes: doc.notes,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }

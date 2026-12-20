@@ -6,17 +6,15 @@ describe("AiQuotaService", () => {
     update?: () => Promise<unknown>;
     updateError?: unknown;
   }) {
-    const findOne = jest.fn().mockReturnValue({
-      exec: async () => (overrides?.count == null ? null : { count: overrides.count }),
+    const findOne = jest
+      .fn()
+      .mockResolvedValue(overrides?.count == null ? null : { count: overrides.count });
+    const findOneAndUpdate = jest.fn().mockImplementation(async () => {
+      if (overrides?.updateError) throw overrides.updateError;
+      if (overrides?.update) return overrides.update();
+      return { count: (overrides?.count ?? 0) + 1 };
     });
-    const findOneAndUpdate = jest.fn().mockReturnValue({
-      exec: async () => {
-        if (overrides?.updateError) throw overrides.updateError;
-        if (overrides?.update) return overrides.update();
-        return { count: (overrides?.count ?? 0) + 1 };
-      },
-    });
-    const updateOne = jest.fn().mockReturnValue({ exec: async () => ({}) });
+    const updateOne = jest.fn().mockResolvedValue({ matchedCount: 1 });
     const service = new AiQuotaService({
       findOne,
       findOneAndUpdate,

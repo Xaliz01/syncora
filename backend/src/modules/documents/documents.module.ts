@@ -6,6 +6,8 @@ import { DocumentsService } from "./domain/documents.service";
 import { AbstractStorageProvider } from "../../shared/driven/storage/storage.port";
 import { LocalStorageProvider } from "../../shared/driven/storage/local-storage.provider";
 import { S3StorageProvider } from "../../shared/driven/storage/s3-storage.provider";
+import { AbstractDocumentRepository } from "./ports/driven/document.repository.port";
+import { MongoDocumentRepository } from "./driven/persistence/document.mongo.repository";
 
 const useS3 = process.env.STORAGE_PROVIDER === "s3";
 
@@ -18,8 +20,9 @@ const useS3 = process.env.STORAGE_PROVIDER === "s3";
       provide: AbstractStorageProvider,
       useClass: useS3 ? S3StorageProvider : LocalStorageProvider,
     },
+    { provide: AbstractDocumentRepository, useClass: MongoDocumentRepository },
     { provide: AbstractDocumentsService, useClass: DocumentsService },
   ],
   exports: [AbstractDocumentsService, AbstractStorageProvider],
 })
-export class DocumentsDomainModule {}
+export class DocumentsModule {}

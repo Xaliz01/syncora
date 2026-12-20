@@ -6,8 +6,6 @@ import {
   Logger,
   NotFoundException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import Stripe from "stripe";
 import type {
   AddonCode,
@@ -36,12 +34,13 @@ import {
   sanitizeAddonQuantities,
   type AddonQuantities,
 } from "@planwise/shared";
-import type { OrganizationSubscriptionDocument } from "../driven/persistence/organization-subscription.schema";
-import type { ProcessedStripeEventDocument } from "../driven/persistence/processed-stripe-event.schema";
 import { buildStripeCheckoutLegalParams } from "./stripe-legal-params";
 import { toSubscriptionResponse } from "./mappers/subscription.mapper";
 import { AbstractOrganizationsService } from "../../organizations/ports/driving/organizations.service.port";
 import { AbstractEmailService } from "../../notifications/ports/driving/email.service.port";
+import { AbstractOrganizationSubscriptionRepository } from "../ports/driven/organization-subscription.repository.port";
+import { AbstractProcessedStripeEventRepository } from "../ports/driven/processed-stripe-event.repository.port";
+import type { OrganizationSubscriptionRecord } from "../ports/driven/organization-subscription.record";
 
 const DEFAULT_TRIAL_DAYS = 15;
 const PLAN_LABEL = BASE_SUBSCRIPTION_PLAN_LABEL;
@@ -79,7 +78,7 @@ function resolveBasePriceId(): string {
   return process.env.STRIPE_PRICE_ID?.trim() || LOCAL_DEV_FALLBACK_PRICE_ID;
 }
 
-function hasActiveBaseSubscription(doc: OrganizationSubscriptionDocument | null): boolean {
+function hasActiveBaseSubscription(doc: OrganizationSubscriptionRecord | null): boolean {
   if (!doc?.stripeSubscriptionId?.trim()) {
     return false;
   }
@@ -146,15 +145,13 @@ export class SubscriptionsService {
   private readonly logger = new Logger(SubscriptionsService.name);
 
   constructor(
-    @InjectModel("OrganizationSubscription", "subscriptions")
-    private readonly subscriptionModel: Model<OrganizationSubscriptionDocument>,
-    @InjectModel("ProcessedStripeEvent", "subscriptions")
-    private readonly processedEventModel: Model<ProcessedStripeEventDocument>,
+    private readonly subscriptions: AbstractOrganizationSubscriptionRepository,
+    private readonly processedEvents: AbstractProcessedStripeEventRepository,
     private readonly organizations: AbstractOrganizationsService,
     private readonly email: AbstractEmailService,
   ) {}
 
-  private readAddonQuantities(doc: OrganizationSubscriptionDocument | null): AddonQuantities {
+  private readAddonQuantities(doc: OrganizationSubscriptionRecord | null): AddonQuantities {
     const raw = doc?.addonQuantities;
     const fromMap: AddonQuantities = {};
     if (raw instanceof Map) {
@@ -205,7 +202,7 @@ export class SubscriptionsService {
   }
 
   async startTrial(organizationId: string): Promise<OrganizationSubscriptionResponse> {
-    const existing = await this.subscriptionModel.findOne({ organizationId }).exec();
+    const existing = await this.subscriptions.findOne({ organizationId });
     if (existing) {
       const status = mapStripeStatus(existing.stripeStatus);
       if (hasActiveBaseSubscription(existing)) {
@@ -237,17 +234,18 @@ export class SubscriptionsService {
     const trialEndsAt = new Date();
     trialEndsAt.setDate(trialEndsAt.getDate() + trialDays);
 
-    const doc = await this.subscriptionModel
-      .findOneAndUpdate(
-        { organizationId },
-        {
-          organizationId,
-          stripeStatus: "trialing",
-          trialEndsAt,
-        },
-        { upsert: true, new: true },
-      )
-      .exec();
+    const doc = await this.subscriptions.findOneAndUpdate(
+      { organizationId },
+      {
+        organizationId,
+        stripeStatus: "trialing",
+        trialEndsAt,
+      },
+      { upsert: true },
+    );
+    if (!doc) {
+      throw new NotFoundException("Abonnement introuvable pour cette organisation.");
+    }
 
     return toSubscriptionResponse(doc, this.readAddonQuantities(doc), {
       monthlyTotalCents: null,
@@ -262,7 +260,7 @@ export class SubscriptionsService {
       );
     }
 
-    const existing = await this.subscriptionModel.findOne({ organizationId }).exec();
+    const existing = await this.subscriptions.findOne({ organizationId });
     if (!existing?.trialEndsAt) {
       throw new BadRequestException("Aucun essai à prolonger pour cette organisation.");
     }
@@ -293,19 +291,16 @@ export class SubscriptionsService {
     const trialEndsAt = new Date();
     trialEndsAt.setDate(trialEndsAt.getDate() + trialDays);
 
-    const doc = await this.subscriptionModel
-      .findOneAndUpdate(
-        { organizationId },
-        {
-          $set: {
-            stripeStatus: "trialing",
-            trialEndsAt,
-          },
-          $inc: { trialExtensionCount: 1 },
+    const doc = await this.subscriptions.findOneAndUpdate(
+      { organizationId },
+      {
+        $set: {
+          stripeStatus: "trialing",
+          trialEndsAt,
         },
-        { new: true },
-      )
-      .exec();
+        $inc: { trialExtensionCount: 1 },
+      },
+    );
 
     if (!doc) {
       throw new NotFoundException("Abonnement introuvable pour cette organisation.");
@@ -323,7 +318,7 @@ export class SubscriptionsService {
    * Prolonge depuis max(now, trialEndsAt) — possible même si l’essai est encore actif.
    */
   async staffExtendTrial(organizationId: string): Promise<OrganizationSubscriptionResponse> {
-    const existing = await this.subscriptionModel.findOne({ organizationId }).exec();
+    const existing = await this.subscriptions.findOne({ organizationId });
 
     if (existing && hasActiveBaseSubscription(existing)) {
       throw new ConflictException(
@@ -344,20 +339,18 @@ export class SubscriptionsService {
     const trialEndsAt = new Date(base);
     trialEndsAt.setDate(trialEndsAt.getDate() + trialDays);
 
-    const doc = await this.subscriptionModel
-      .findOneAndUpdate(
-        { organizationId },
-        {
-          $set: {
-            organizationId,
-            stripeStatus: "trialing",
-            trialEndsAt,
-          },
-          $inc: { trialExtensionCount: 1 },
+    const doc = await this.subscriptions.findOneAndUpdate(
+      { organizationId },
+      {
+        $set: {
+          organizationId,
+          stripeStatus: "trialing",
+          trialEndsAt,
         },
-        { upsert: true, new: true },
-      )
-      .exec();
+        $inc: { trialExtensionCount: 1 },
+      },
+      { upsert: true },
+    );
 
     if (!doc) {
       throw new NotFoundException("Abonnement introuvable pour cette organisation.");
@@ -370,7 +363,7 @@ export class SubscriptionsService {
   }
 
   private async resolveMonthlyTotal(
-    doc: OrganizationSubscriptionDocument | null,
+    doc: OrganizationSubscriptionRecord | null,
     activeAddons: AddonCode[],
     addonQuantities: AddonQuantities,
   ): Promise<{ monthlyTotalCents: number | null; monthlyTotalCurrency: string | null }> {
@@ -429,7 +422,7 @@ export class SubscriptionsService {
   }
 
   async getByOrganization(organizationId: string): Promise<OrganizationSubscriptionResponse> {
-    const doc = await this.subscriptionModel.findOne({ organizationId }).exec();
+    const doc = await this.subscriptions.findOne({ organizationId });
     if (!doc) {
       return this.buildNoneResponse(organizationId);
     }
@@ -453,19 +446,15 @@ export class SubscriptionsService {
     const now = new Date();
 
     const [activeTrialCount, subscriberCount] = await Promise.all([
-      this.subscriptionModel
-        .countDocuments({
-          ...orgFilter,
-          stripeStatus: "trialing",
-          trialEndsAt: { $gt: now },
-        })
-        .exec(),
-      this.subscriptionModel
-        .countDocuments({
-          ...orgFilter,
-          stripeStatus: { $in: ["active", "past_due"] },
-        })
-        .exec(),
+      this.subscriptions.count({
+        ...orgFilter,
+        stripeStatus: "trialing",
+        trialEndsAt: { $gt: now },
+      }),
+      this.subscriptions.count({
+        ...orgFilter,
+        stripeStatus: { $in: ["active", "past_due"] },
+      }),
     ]);
 
     return { activeTrialCount, subscriberCount };
@@ -484,9 +473,7 @@ export class SubscriptionsService {
       throw new InternalServerErrorException("Invalid STRIPE_TRIAL_DAYS");
     }
 
-    const existingDoc = await this.subscriptionModel
-      .findOne({ organizationId: params.organizationId })
-      .exec();
+    const existingDoc = await this.subscriptions.findOne({ organizationId: params.organizationId });
     const skipStripeTrial = !!existingDoc?.trialEndsAt || hasActiveBaseSubscription(existingDoc);
 
     const stripe = getStripe();
@@ -501,13 +488,11 @@ export class SubscriptionsService {
         metadata: { organizationId: params.organizationId },
       });
       stripeCustomerId = created.id;
-      await this.subscriptionModel
-        .findOneAndUpdate(
-          { organizationId: params.organizationId },
-          { stripeCustomerId },
-          { upsert: true },
-        )
-        .exec();
+      await this.subscriptions.findOneAndUpdate(
+        { organizationId: params.organizationId },
+        { stripeCustomerId },
+        { upsert: true },
+      );
     }
 
     const sessionParams: Stripe.Checkout.SessionCreateParams = {
@@ -563,9 +548,7 @@ export class SubscriptionsService {
       );
     }
 
-    const doc = await this.subscriptionModel
-      .findOne({ organizationId: params.organizationId })
-      .exec();
+    const doc = await this.subscriptions.findOne({ organizationId: params.organizationId });
 
     if ((doc?.activeAddons ?? []).includes(params.addonCode)) {
       throw new BadRequestException(
@@ -624,7 +607,7 @@ export class SubscriptionsService {
       successUrl: string;
       cancelUrl: string;
     },
-    doc: OrganizationSubscriptionDocument | null,
+    doc: OrganizationSubscriptionRecord | null,
     addonPriceId: string,
   ): Promise<CreateCheckoutSessionResponse> {
     if (!hasActiveBaseSubscription(doc)) {
@@ -716,7 +699,7 @@ export class SubscriptionsService {
       successUrl: string;
       cancelUrl: string;
     },
-    doc: OrganizationSubscriptionDocument | null,
+    doc: OrganizationSubscriptionRecord | null,
     addonPriceId: string,
   ): Promise<CreateCheckoutSessionResponse> {
     const basePriceId = resolveBasePriceId();
@@ -740,13 +723,11 @@ export class SubscriptionsService {
         metadata: { organizationId: params.organizationId },
       });
       stripeCustomerId = created.id;
-      await this.subscriptionModel
-        .findOneAndUpdate(
-          { organizationId: params.organizationId },
-          { stripeCustomerId },
-          { upsert: true },
-        )
-        .exec();
+      await this.subscriptions.findOneAndUpdate(
+        { organizationId: params.organizationId },
+        { stripeCustomerId },
+        { upsert: true },
+      );
     }
 
     const sessionParams: Stripe.Checkout.SessionCreateParams = {
@@ -789,9 +770,7 @@ export class SubscriptionsService {
     returnUrl: string;
     flow?: "default" | "subscription_update";
   }): Promise<CreateBillingPortalResponse> {
-    const doc = await this.subscriptionModel
-      .findOne({ organizationId: params.organizationId })
-      .exec();
+    const doc = await this.subscriptions.findOne({ organizationId: params.organizationId });
     if (!doc?.stripeCustomerId && !doc?.stripeSubscriptionId) {
       throw new NotFoundException(
         "No Stripe customer for this organization; complete checkout first.",
@@ -802,12 +781,10 @@ export class SubscriptionsService {
     const billing = await this.resolveBillingPortalContext(stripe, params.organizationId, doc);
 
     if (billing.stripeCustomerId !== doc.stripeCustomerId) {
-      await this.subscriptionModel
-        .updateOne(
-          { organizationId: params.organizationId },
-          { stripeCustomerId: billing.stripeCustomerId },
-        )
-        .exec();
+      await this.subscriptions.updateOne(
+        { organizationId: params.organizationId },
+        { stripeCustomerId: billing.stripeCustomerId },
+      );
     }
 
     const portalConfigurationId = process.env.STRIPE_BILLING_PORTAL_CONFIGURATION_ID?.trim();
@@ -861,9 +838,7 @@ export class SubscriptionsService {
     ];
     const desiredQuantities = sanitizeAddonQuantities(params.addonQuantities);
 
-    const doc = await this.subscriptionModel
-      .findOne({ organizationId: params.organizationId })
-      .exec();
+    const doc = await this.subscriptions.findOne({ organizationId: params.organizationId });
     if (!hasActiveBaseSubscription(doc)) {
       throw new BadRequestException(
         "Aucun abonnement Essentiel actif : activez d'abord votre abonnement socle.",
@@ -987,7 +962,7 @@ export class SubscriptionsService {
       throw new BadRequestException(`Webhook signature verification failed: ${msg}`);
     }
 
-    const already = await this.processedEventModel.findOne({ eventId: event.id }).exec();
+    const already = await this.processedEvents.findOne({ eventId: event.id });
     if (already) {
       return { received: true };
     }
@@ -1008,7 +983,7 @@ export class SubscriptionsService {
           break;
       }
       try {
-        await this.processedEventModel.create({ eventId: event.id });
+        await this.processedEvents.create({ eventId: event.id });
       } catch (createErr: unknown) {
         if ((createErr as { code?: number })?.code !== 11000) {
           throw createErr;
@@ -1030,7 +1005,7 @@ export class SubscriptionsService {
   private async resolveBillingPortalContext(
     stripe: Stripe,
     organizationId: string,
-    doc: OrganizationSubscriptionDocument,
+    doc: OrganizationSubscriptionRecord,
   ): Promise<{ stripeCustomerId: string; stripeSubscriptionId?: string }> {
     const subscriptionId = doc.stripeSubscriptionId?.trim();
     if (subscriptionId) {
@@ -1079,11 +1054,7 @@ export class SubscriptionsService {
     organizationId: string,
     customerEmail: string | undefined,
   ): Promise<string | undefined> {
-    const doc = await this.subscriptionModel
-      .findOne({ organizationId })
-      .select("stripeCustomerId")
-      .lean()
-      .exec();
+    const doc = await this.subscriptions.findOne({ organizationId });
     const stored = doc?.stripeCustomerId?.trim();
     if (stored) {
       let dropStored = false;
@@ -1104,9 +1075,10 @@ export class SubscriptionsService {
         }
       }
       if (dropStored) {
-        await this.subscriptionModel
-          .updateOne({ organizationId }, { $unset: { stripeCustomerId: "" } })
-          .exec();
+        await this.subscriptions.updateOne(
+          { organizationId },
+          { $unset: { stripeCustomerId: "" } },
+        );
       }
     }
 
@@ -1186,21 +1158,19 @@ export class SubscriptionsService {
       return;
     }
 
-    await this.subscriptionModel
-      .findOneAndUpdate(
-        { organizationId },
-        {
-          stripeStatus: "canceled",
-          stripeSubscriptionId: sub.id,
-          trialEndsAt: sub.trial_end ? new Date(sub.trial_end * 1000) : undefined,
-          currentPeriodEnd: (sub as unknown as { current_period_end?: number }).current_period_end
-            ? new Date((sub as unknown as { current_period_end: number }).current_period_end * 1000)
-            : undefined,
-          cancelAtPeriodEnd: false,
-        },
-        { upsert: true, new: true },
-      )
-      .exec();
+    await this.subscriptions.findOneAndUpdate(
+      { organizationId },
+      {
+        stripeStatus: "canceled",
+        stripeSubscriptionId: sub.id,
+        trialEndsAt: sub.trial_end ? new Date(sub.trial_end * 1000) : undefined,
+        currentPeriodEnd: (sub as unknown as { current_period_end?: number }).current_period_end
+          ? new Date((sub as unknown as { current_period_end: number }).current_period_end * 1000)
+          : undefined,
+        cancelAtPeriodEnd: false,
+      },
+      { upsert: true },
+    );
   }
 
   private async activateAddon(
@@ -1209,31 +1179,27 @@ export class SubscriptionsService {
     addonCode: AddonCode,
     stripeSubscriptionId: string,
   ): Promise<void> {
-    await this.subscriptionModel
-      .findOneAndUpdate(
-        { organizationId },
-        {
-          $addToSet: { activeAddons: addonCode },
-          $set: {
-            [`addonStripeSubscriptionIds.${addonCode}`]: stripeSubscriptionId,
-            stripeCustomerId,
-          },
+    await this.subscriptions.findOneAndUpdate(
+      { organizationId },
+      {
+        $addToSet: { activeAddons: addonCode },
+        $set: {
+          [`addonStripeSubscriptionIds.${addonCode}`]: stripeSubscriptionId,
+          stripeCustomerId,
         },
-        { upsert: true, new: true },
-      )
-      .exec();
+      },
+      { upsert: true },
+    );
   }
 
   private async deactivateAddon(organizationId: string, addonCode: AddonCode): Promise<void> {
-    await this.subscriptionModel
-      .findOneAndUpdate(
-        { organizationId },
-        {
-          $pull: { activeAddons: addonCode },
-          $unset: { [`addonStripeSubscriptionIds.${addonCode}`]: "" },
-        },
-      )
-      .exec();
+    await this.subscriptions.findOneAndUpdate(
+      { organizationId },
+      {
+        $pull: { activeAddons: addonCode },
+        $unset: { [`addonStripeSubscriptionIds.${addonCode}`]: "" },
+      },
+    );
   }
 
   private parseSubscriptionAddonState(sub: Stripe.Subscription): {
@@ -1286,30 +1252,28 @@ export class SubscriptionsService {
     stripeCustomerId: string,
     sub: Stripe.Subscription,
   ): Promise<void> {
-    const existing = await this.subscriptionModel.findOne({ organizationId }).lean().exec();
+    const existing = await this.subscriptions.findOne({ organizationId });
     const previousStatus = existing?.stripeStatus;
     const { booleanAddons, quantities } = this.parseSubscriptionAddonState(sub);
     const activeAddons = this.mergeActiveAddons(existing?.activeAddons, booleanAddons);
 
-    await this.subscriptionModel
-      .findOneAndUpdate(
-        { organizationId },
-        {
-          organizationId,
-          stripeCustomerId,
-          stripeSubscriptionId: sub.id,
-          stripeStatus: sub.status,
-          trialEndsAt: sub.trial_end ? new Date(sub.trial_end * 1000) : undefined,
-          currentPeriodEnd: (sub as unknown as { current_period_end?: number }).current_period_end
-            ? new Date((sub as unknown as { current_period_end: number }).current_period_end * 1000)
-            : undefined,
-          cancelAtPeriodEnd: sub.cancel_at_period_end ?? false,
-          activeAddons,
-          addonQuantities: quantities,
-        },
-        { upsert: true, new: true },
-      )
-      .exec();
+    await this.subscriptions.findOneAndUpdate(
+      { organizationId },
+      {
+        organizationId,
+        stripeCustomerId,
+        stripeSubscriptionId: sub.id,
+        stripeStatus: sub.status,
+        trialEndsAt: sub.trial_end ? new Date(sub.trial_end * 1000) : undefined,
+        currentPeriodEnd: (sub as unknown as { current_period_end?: number }).current_period_end
+          ? new Date((sub as unknown as { current_period_end: number }).current_period_end * 1000)
+          : undefined,
+        cancelAtPeriodEnd: sub.cancel_at_period_end ?? false,
+        activeAddons,
+        addonQuantities: quantities,
+      },
+      { upsert: true },
+    );
 
     if (sub.status === "active" && previousStatus !== "active") {
       void this.notifyOpsPaidSubscription({

@@ -1,6 +1,4 @@
 import { Injectable } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import type {
   NotificationPreferencesData,
   NotificationPreferencesResponse,
@@ -9,16 +7,13 @@ import {
   buildDefaultNotificationPreferences,
   mergeNotificationPreferencesWithDefaults,
 } from "@planwise/shared";
-import type { NotificationPreferencesDocument } from "../driven/persistence/notification-preferences.schema";
 import { AbstractNotificationPreferencesService } from "../ports/driving/notification-preferences.service.port";
 import { toNotificationPreferencesResponse } from "./mappers/notification-preferences.mapper";
+import { AbstractNotificationPreferencesRepository } from "../ports/driven/notification-preferences.repository.port";
 
 @Injectable()
 export class NotificationPreferencesService extends AbstractNotificationPreferencesService {
-  constructor(
-    @InjectModel("NotificationPreferences", "notifications")
-    private readonly preferencesModel: Model<NotificationPreferencesDocument>,
-  ) {
+  constructor(private readonly preferences: AbstractNotificationPreferencesRepository) {
     super();
   }
 
@@ -26,7 +21,7 @@ export class NotificationPreferencesService extends AbstractNotificationPreferen
     userId: string,
     organizationId: string,
   ): Promise<NotificationPreferencesResponse> {
-    const doc = await this.preferencesModel.findOne({ userId, organizationId }).exec();
+    const doc = await this.preferences.findOne({ userId, organizationId });
     if (doc) return toNotificationPreferencesResponse(doc);
 
     return {
@@ -43,13 +38,11 @@ export class NotificationPreferencesService extends AbstractNotificationPreferen
     preferences: NotificationPreferencesData,
   ): Promise<NotificationPreferencesResponse> {
     const normalized = mergeNotificationPreferencesWithDefaults(preferences);
-    const doc = await this.preferencesModel
-      .findOneAndUpdate(
-        { userId, organizationId },
-        { $set: { preferences: normalized } },
-        { new: true, upsert: true },
-      )
-      .exec();
+    const doc = await this.preferences.findOneAndUpdate(
+      { userId, organizationId },
+      { $set: { preferences: normalized } },
+      { upsert: true },
+    );
     return toNotificationPreferencesResponse(doc!);
   }
 }

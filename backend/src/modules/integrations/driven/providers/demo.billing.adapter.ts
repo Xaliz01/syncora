@@ -1,6 +1,4 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import { randomUUID } from "crypto";
 import type {
   CaseInvoiceSyncStatus,
@@ -10,12 +8,11 @@ import type {
   SyncCaseToDemoResult,
 } from "@planwise/shared";
 import { organizationScopeFilter, requireOrganizationId } from "@planwise/shared";
-import {
-  IntegrationCredentialDocument,
-  IntegrationSyncDocument,
-} from "../persistence/integration.schema";
+import type { IntegrationSyncRecord } from "../../ports/driven/integration-sync.record";
 import { encryptSecret } from "../../domain/secret-crypto";
 import type { BillingProviderAdapter } from "./billing-provider.adapter";
+import { AbstractIntegrationCredentialRepository } from "../../ports/driven/integration-credential.repository.port";
+import { AbstractIntegrationSyncRepository } from "../../ports/driven/integration-sync.repository.port";
 import {
   DEMO_PROVIDER,
   invoiceMetaFromBody,
@@ -30,17 +27,16 @@ export class DemoBillingAdapter implements BillingProviderAdapter {
   readonly provider: IntegrationProvider = DEMO_PROVIDER;
 
   constructor(
-    @InjectModel("IntegrationCredential", "integrations")
-    private readonly credentialModel: Model<IntegrationCredentialDocument>,
-    @InjectModel("IntegrationSync", "integrations")
-    private readonly syncModel: Model<IntegrationSyncDocument>,
+    private readonly credentials: AbstractIntegrationCredentialRepository,
+    private readonly syncs: AbstractIntegrationSyncRepository,
   ) {}
 
   async getStatus(organizationId: string): Promise<DemoConnectionStatus> {
     const orgId = requireOrganizationId(organizationId);
-    const doc = await this.credentialModel
-      .findOne({ ...organizationScopeFilter(orgId), provider: DEMO_PROVIDER })
-      .exec();
+    const doc = await this.credentials.findOne({
+      ...organizationScopeFilter(orgId),
+      provider: DEMO_PROVIDER,
+    });
     if (!doc) {
       return { provider: DEMO_PROVIDER, connected: false };
     }
@@ -55,31 +51,30 @@ export class DemoBillingAdapter implements BillingProviderAdapter {
   async connect(organizationId: string): Promise<void> {
     const orgId = requireOrganizationId(organizationId);
     const now = new Date();
-    await this.credentialModel
-      .findOneAndUpdate(
-        { organizationId: orgId, provider: DEMO_PROVIDER },
-        {
-          organizationId: orgId,
-          provider: DEMO_PROVIDER,
-          authMethod: "demo",
-          encryptedToken: encryptSecret("demo-local-token"),
-          tokenHint: "••••demo",
-          encryptedRefreshToken: null,
-          accessTokenExpiresAt: null,
-          companyId: "demo",
-          companyName: "Facturation démo",
-          connectedAt: now,
-        },
-        { upsert: true, new: true },
-      )
-      .exec();
+    await this.credentials.findOneAndUpdate(
+      { organizationId: orgId, provider: DEMO_PROVIDER },
+      {
+        organizationId: orgId,
+        provider: DEMO_PROVIDER,
+        authMethod: "demo",
+        encryptedToken: encryptSecret("demo-local-token"),
+        tokenHint: "••••demo",
+        encryptedRefreshToken: null,
+        accessTokenExpiresAt: null,
+        companyId: "demo",
+        companyName: "Facturation démo",
+        connectedAt: now,
+      },
+      { upsert: true },
+    );
   }
 
   async disconnect(organizationId: string): Promise<DemoConnectionStatus> {
     const orgId = requireOrganizationId(organizationId);
-    await this.credentialModel
-      .deleteOne({ ...organizationScopeFilter(orgId), provider: DEMO_PROVIDER })
-      .exec();
+    await this.credentials.deleteOne({
+      ...organizationScopeFilter(orgId),
+      provider: DEMO_PROVIDER,
+    });
     return { provider: DEMO_PROVIDER, connected: false };
   }
 
@@ -92,9 +87,10 @@ export class DemoBillingAdapter implements BillingProviderAdapter {
       throw new BadRequestException("Au moins une ligne de facture est requise.");
     }
 
-    const credential = await this.credentialModel
-      .findOne({ ...organizationScopeFilter(orgId), provider: DEMO_PROVIDER })
-      .exec();
+    const credential = await this.credentials.findOne({
+      ...organizationScopeFilter(orgId),
+      provider: DEMO_PROVIDER,
+    });
     if (!credential) {
       throw new NotFoundException(
         "La facturation démo n’est pas activée. Activez-la dans Paramètres → Intégrations.",
@@ -127,7 +123,7 @@ export class DemoBillingAdapter implements BillingProviderAdapter {
       })),
     });
 
-    const createdDoc = await this.syncModel.create({
+    const createdDoc = await this.syncs.create({
       organizationId: orgId,
       provider: DEMO_PROVIDER,
       caseId: body.caseId,
@@ -146,7 +142,7 @@ export class DemoBillingAdapter implements BillingProviderAdapter {
     return {
       provider: DEMO_PROVIDER,
       caseId: body.caseId,
-      syncId: String(createdDoc._id),
+      syncId: createdDoc.id,
       demoCustomerId: customerId,
       demoInvoiceId: invoiceId,
       draft,
@@ -154,21 +150,25 @@ export class DemoBillingAdapter implements BillingProviderAdapter {
     };
   }
 
-  async finalize(doc: IntegrationSyncDocument): Promise<CaseInvoiceSyncStatus> {
+  async finalize(doc: IntegrationSyncRecord): Promise<CaseInvoiceSyncStatus> {
     const invoiceNumber =
       doc.invoiceNumber?.trim() ||
       `DEMO-${syncRemoteInvoiceId(doc).slice(0, 8).toUpperCase() || "FINAL"}`;
-    return persistRemoteInvoiceState(doc, {
-      remoteStatus: "finalized",
-      draft: false,
-      invoiceNumber,
-      invoiceUrl: this.rewriteDemoInvoiceUrl(doc.invoiceUrl, { draft: false, invoiceNumber }),
-    });
+    return persistRemoteInvoiceState(
+      doc,
+      {
+        remoteStatus: "finalized",
+        draft: false,
+        invoiceNumber,
+        invoiceUrl: this.rewriteDemoInvoiceUrl(doc.invoiceUrl, { draft: false, invoiceNumber }),
+      },
+      (record) => this.syncs.save(record),
+    );
   }
 
-  async refresh(doc: IntegrationSyncDocument): Promise<CaseInvoiceSyncStatus> {
+  async refresh(doc: IntegrationSyncRecord): Promise<CaseInvoiceSyncStatus> {
     doc.lastSyncedAt = new Date();
-    await doc.save();
+    await this.syncs.save(doc);
     return toCaseInvoiceSyncStatus(doc);
   }
 

@@ -6,13 +6,8 @@ import {
   UnauthorizedException,
   ForbiddenException,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import type { Model } from "mongoose";
-import { Types } from "mongoose";
 import { randomInt, randomBytes, createHash } from "crypto";
 import * as bcrypt from "bcrypt";
-import type { UserDocument } from "../driven/persistence/user.schema";
-import type { OrganizationMembershipDocument } from "../driven/persistence/organization-membership.schema";
 import {
   activeDocumentFilter,
   getPasswordPolicyError,
@@ -50,6 +45,9 @@ import {
   hasValidEmailVerificationOtp,
 } from "./mappers/user.mapper";
 import { toOrganizationMembershipResponse } from "./mappers/membership.mapper";
+import { AbstractUserRepository } from "../ports/driven/user.repository.port";
+import { AbstractOrganizationMembershipRepository } from "../ports/driven/organization-membership.repository.port";
+import type { UserRecord } from "../ports/driven/user.record";
 
 const SALT_ROUNDS = 12;
 const DEFAULT_ROLE: UserRole = "member";
@@ -76,9 +74,8 @@ function generatePasswordResetToken(): string {
 @Injectable()
 export class UsersService extends AbstractUsersService {
   constructor(
-    @InjectModel("User", "users") private readonly userModel: Model<UserDocument>,
-    @InjectModel("OrganizationMembership", "users")
-    private readonly membershipModel: Model<OrganizationMembershipDocument>,
+    private readonly users: AbstractUserRepository,
+    private readonly memberships: AbstractOrganizationMembershipRepository,
     private readonly sessionsService: AbstractUserSessionsService,
   ) {
     super();
@@ -86,14 +83,12 @@ export class UsersService extends AbstractUsersService {
 
   async create(body: CreateUserBody): Promise<UserResponse> {
     assertPasswordPolicy(body.password);
-    const existing = await this.userModel
-      .findOne({ email: body.email, ...activeDocumentFilter })
-      .exec();
+    const existing = await this.users.findOne({ email: body.email, ...activeDocumentFilter });
     if (existing) {
       throw new ConflictException("User with this email already exists");
     }
     const passwordHash = await bcrypt.hash(body.password, SALT_ROUNDS);
-    const doc = await this.userModel.create({
+    const doc = await this.users.create({
       organizationId: body.organizationId,
       email: body.email,
       passwordHash,
@@ -101,8 +96,8 @@ export class UsersService extends AbstractUsersService {
       status: "active",
       emailVerified: true,
     });
-    const uid = doc._id.toString();
-    await this.membershipModel.findOneAndUpdate(
+    const uid = doc.id;
+    await this.memberships.findOneAndUpdate(
       { userId: uid, organizationId: body.organizationId },
       {
         $set: {
@@ -112,7 +107,7 @@ export class UsersService extends AbstractUsersService {
         },
         $setOnInsert: { userId: uid, organizationId: body.organizationId },
       },
-      { upsert: true, new: true },
+      { upsert: true },
     );
     return this.toResponseForOrganization(doc, body.organizationId);
   }
@@ -120,14 +115,14 @@ export class UsersService extends AbstractUsersService {
   async createAccount(body: CreateAccountBody): Promise<CreateAccountResult> {
     assertPasswordPolicy(body.password);
     const email = body.email.trim().toLowerCase();
-    const existing = await this.userModel.findOne({ email, ...activeDocumentFilter }).exec();
+    const existing = await this.users.findOne({ email, ...activeDocumentFilter });
     if (existing) {
       if (!isEmailVerified(existing) && !existing.organizationId?.trim()) {
         const passwordHash = await bcrypt.hash(body.password, SALT_ROUNDS);
         existing.passwordHash = passwordHash;
         if (body.name) existing.name = body.name;
         if (hasValidEmailVerificationOtp(existing)) {
-          await existing.save();
+          await this.users.save(existing);
           return { user: toAccountUserResponse(existing) };
         }
         const emailVerificationCode = await this.storeEmailVerificationOtp(existing);
@@ -139,7 +134,7 @@ export class UsersService extends AbstractUsersService {
       throw new ConflictException("User with this email already exists");
     }
     const passwordHash = await bcrypt.hash(body.password, SALT_ROUNDS);
-    const doc = await this.userModel.create({
+    const doc = await this.users.create({
       email,
       passwordHash,
       name: body.name,
@@ -160,9 +155,7 @@ export class UsersService extends AbstractUsersService {
       throw new BadRequestException("Email et code sont requis");
     }
 
-    const doc = await this.userModel
-      .findOne({ email: normalizedEmail, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.users.findOne({ email: normalizedEmail, ...activeDocumentFilter });
     if (!doc) {
       throw new UnauthorizedException("Code de vérification invalide ou expiré");
     }
@@ -184,7 +177,7 @@ export class UsersService extends AbstractUsersService {
     doc.emailVerificationCodeHash = undefined;
     doc.emailVerificationExpiresAt = null;
     doc.emailVerificationSentAt = null;
-    await doc.save();
+    await this.users.save(doc);
     return toAccountUserResponse(doc);
   }
 
@@ -194,9 +187,7 @@ export class UsersService extends AbstractUsersService {
       throw new BadRequestException("Email requis");
     }
 
-    const doc = await this.userModel
-      .findOne({ email: normalizedEmail, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.users.findOne({ email: normalizedEmail, ...activeDocumentFilter });
     if (!doc || isEmailVerified(doc)) {
       throw new NotFoundException("Aucun compte en attente de vérification pour cet email");
     }
@@ -221,7 +212,7 @@ export class UsersService extends AbstractUsersService {
     const normalized = email?.trim().toLowerCase();
     if (!normalized) throw new BadRequestException("email is required");
 
-    const doc = await this.userModel.findOne({ email: normalized, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ email: normalized, ...activeDocumentFilter });
     if (!doc?.passwordHash) {
       throw new NotFoundException("User not found");
     }
@@ -237,7 +228,7 @@ export class UsersService extends AbstractUsersService {
     doc.passwordResetTokenHash = hashPasswordResetToken(resetToken);
     doc.passwordResetExpiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
     doc.passwordResetSentAt = new Date();
-    await doc.save();
+    await this.users.save(doc);
 
     return { email: doc.email, resetToken };
   }
@@ -248,16 +239,17 @@ export class UsersService extends AbstractUsersService {
     assertPasswordPolicy(body.newPassword);
 
     const tokenHash = hashPasswordResetToken(token);
-    const doc = await this.userModel
-      .findOne({ passwordResetTokenHash: tokenHash, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.users.findOne({
+      passwordResetTokenHash: tokenHash,
+      ...activeDocumentFilter,
+    });
     if (!doc) {
       throw new UnauthorizedException("Lien de réinitialisation invalide ou expiré");
     }
     if (!doc.passwordResetExpiresAt || doc.passwordResetExpiresAt.getTime() < Date.now()) {
       doc.passwordResetTokenHash = undefined;
       doc.passwordResetExpiresAt = null;
-      await doc.save();
+      await this.users.save(doc);
       throw new UnauthorizedException("Lien de réinitialisation invalide ou expiré");
     }
 
@@ -271,12 +263,12 @@ export class UsersService extends AbstractUsersService {
       doc.emailVerificationExpiresAt = null;
       doc.emailVerificationSentAt = null;
     }
-    await doc.save();
-    await this.sessionsService.revokeSession(doc._id.toString());
+    await this.users.save(doc);
+    await this.sessionsService.revokeSession(doc.id);
   }
 
   async findAccountById(id: string): Promise<AccountUserResponse | null> {
-    const doc = await this.userModel.findOne({ _id: id, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ _id: id, ...activeDocumentFilter });
     if (!doc) return null;
     return toAccountUserResponse(doc);
   }
@@ -288,16 +280,14 @@ export class UsersService extends AbstractUsersService {
     }
     const invitedRole = body.role ?? DEFAULT_ROLE;
 
-    const existing = await this.userModel.findOne({ email, ...activeDocumentFilter }).exec();
+    const existing = await this.users.findOne({ email, ...activeDocumentFilter });
     if (existing) {
-      const uid = existing._id.toString();
-      const existingMembership = await this.membershipModel
-        .findOne({
-          userId: uid,
-          organizationId: body.organizationId,
-          deletedAt: null,
-        })
-        .exec();
+      const uid = existing.id;
+      const existingMembership = await this.memberships.findOne({
+        userId: uid,
+        organizationId: body.organizationId,
+        deletedAt: null,
+      });
 
       if (existingMembership?.membershipStatus === "active") {
         throw new ConflictException("Cet utilisateur est déjà membre de l'organisation");
@@ -311,7 +301,7 @@ export class UsersService extends AbstractUsersService {
         );
       }
 
-      await this.membershipModel.findOneAndUpdate(
+      await this.memberships.findOneAndUpdate(
         { userId: uid, organizationId: body.organizationId },
         {
           $set: {
@@ -321,21 +311,21 @@ export class UsersService extends AbstractUsersService {
           },
           $setOnInsert: { userId: uid, organizationId: body.organizationId },
         },
-        { upsert: true, new: true },
+        { upsert: true },
       );
 
       return this.toResponseForOrganization(existing, body.organizationId);
     }
 
-    const doc = await this.userModel.create({
+    const doc = await this.users.create({
       organizationId: body.organizationId,
       email,
       name: body.name,
       status: "active",
       invitedByUserId: body.invitedByUserId,
     });
-    const uid = doc._id.toString();
-    await this.membershipModel.findOneAndUpdate(
+    const uid = doc.id;
+    await this.memberships.findOneAndUpdate(
       { userId: uid, organizationId: body.organizationId },
       {
         $set: {
@@ -345,7 +335,7 @@ export class UsersService extends AbstractUsersService {
         },
         $setOnInsert: { userId: uid, organizationId: body.organizationId },
       },
-      { upsert: true, new: true },
+      { upsert: true },
     );
     return this.toResponseForOrganization(doc, body.organizationId);
   }
@@ -356,20 +346,18 @@ export class UsersService extends AbstractUsersService {
       throw new BadRequestException("organizationId is required");
     }
 
-    const doc = await this.userModel.findOne({ _id: id, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ _id: id, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("User not found");
 
-    const uid = doc._id.toString();
+    const uid = doc.id;
     await this.ensureMembershipsBackfill(doc);
 
-    const pending = await this.membershipModel
-      .findOne({
-        userId: uid,
-        organizationId,
-        membershipStatus: "invited",
-        deletedAt: null,
-      })
-      .exec();
+    const pending = await this.memberships.findOne({
+      userId: uid,
+      organizationId,
+      membershipStatus: "invited",
+      deletedAt: null,
+    });
     if (!pending) {
       throw new BadRequestException(
         "Aucune invitation en attente pour cette organisation (statut géré via organization_memberships).",
@@ -402,9 +390,9 @@ export class UsersService extends AbstractUsersService {
     doc.emailVerificationExpiresAt = null;
     doc.emailVerificationSentAt = null;
     doc.organizationId = organizationId;
-    await doc.save();
+    await this.users.save(doc);
 
-    await this.membershipModel.updateMany(
+    await this.memberships.updateMany(
       { userId: uid, organizationId, deletedAt: null },
       { $set: { membershipStatus: "active" } },
     );
@@ -413,7 +401,7 @@ export class UsersService extends AbstractUsersService {
   }
 
   async getInvitationActivationHints(userId: string): Promise<InvitationActivationHintsResponse> {
-    const doc = await this.userModel.findOne({ _id: userId, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ _id: userId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("User not found");
     return {
       hasPassword: Boolean(doc.passwordHash),
@@ -431,17 +419,15 @@ export class UsersService extends AbstractUsersService {
       throw new BadRequestException("Adresse e-mail invalide");
     }
 
-    const doc = await this.userModel.findOne({ _id: userId, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ _id: userId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("User not found");
 
-    const membership = await this.membershipModel
-      .findOne({
-        userId,
-        organizationId,
-        membershipStatus: "invited",
-        deletedAt: null,
-      })
-      .exec();
+    const membership = await this.memberships.findOne({
+      userId,
+      organizationId,
+      membershipStatus: "invited",
+      deletedAt: null,
+    });
     if (!membership) {
       throw new BadRequestException("Aucune invitation en attente pour cet utilisateur");
     }
@@ -450,52 +436,45 @@ export class UsersService extends AbstractUsersService {
       return this.toResponseForOrganization(doc, organizationId);
     }
 
-    const existing = await this.userModel
-      .findOne({ email: normalizedEmail, ...activeDocumentFilter })
-      .exec();
-    if (existing && existing._id.toString() !== userId) {
+    const existing = await this.users.findOne({ email: normalizedEmail, ...activeDocumentFilter });
+    if (existing && existing.id !== userId) {
       throw new ConflictException("Un utilisateur avec cet email existe déjà");
     }
 
     doc.email = normalizedEmail;
-    await doc.save();
+    await this.users.save(doc);
     return this.toResponseForOrganization(doc, organizationId);
   }
 
   async cancelOrganizationInvitation(userId: string, organizationId: string): Promise<void> {
-    const doc = await this.userModel.findOne({ _id: userId, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ _id: userId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("User not found");
 
-    const membership = await this.membershipModel
-      .findOne({
-        userId,
-        organizationId,
-        membershipStatus: "invited",
-        deletedAt: null,
-      })
-      .exec();
+    const membership = await this.memberships.findOne({
+      userId,
+      organizationId,
+      membershipStatus: "invited",
+      deletedAt: null,
+    });
     if (!membership) {
       throw new BadRequestException("Aucune invitation en attente pour cet utilisateur");
     }
 
     const now = new Date();
     membership.deletedAt = now;
-    await membership.save();
+    await this.memberships.save(membership);
 
-    const remaining = await this.membershipModel.countDocuments({ userId, deletedAt: null }).exec();
+    const remaining = await this.memberships.count({ userId, deletedAt: null });
     if (remaining === 0) {
       doc.deletedAt = now;
       if (doc.organizationId === organizationId) {
         doc.organizationId = undefined;
       }
-      await doc.save();
+      await this.users.save(doc);
     } else if (doc.organizationId === organizationId) {
-      const next = await this.membershipModel
-        .findOne({ userId, deletedAt: null })
-        .sort({ updatedAt: -1 })
-        .exec();
+      const next = await this.memberships.findOne({ userId, deletedAt: null });
       doc.organizationId = next?.organizationId;
-      await doc.save();
+      await this.users.save(doc);
     }
   }
 
@@ -503,31 +482,27 @@ export class UsersService extends AbstractUsersService {
     userId: string,
     organizationId: string,
   ): Promise<UserResponse> {
-    const doc = await this.userModel.findOne({ _id: userId, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ _id: userId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("User not found");
 
-    const membership = await this.membershipModel
-      .findOne({
-        userId,
-        organizationId,
-        membershipStatus: "active",
-        deletedAt: null,
-      })
-      .exec();
+    const membership = await this.memberships.findOne({
+      userId,
+      organizationId,
+      membershipStatus: "active",
+      deletedAt: null,
+    });
     if (!membership) {
       throw new BadRequestException("Aucun rattachement actif à désactiver pour cet utilisateur");
     }
 
     if (membership.role === "admin") {
-      const otherActiveAdmins = await this.membershipModel
-        .countDocuments({
-          organizationId,
-          membershipStatus: "active",
-          role: "admin",
-          deletedAt: null,
-          userId: { $ne: userId },
-        })
-        .exec();
+      const otherActiveAdmins = await this.memberships.count({
+        organizationId,
+        membershipStatus: "active",
+        role: "admin",
+        deletedAt: null,
+        userId: { $ne: userId },
+      });
       if (otherActiveAdmins === 0) {
         throw new BadRequestException(
           "Impossible de désactiver le dernier administrateur de l'organisation",
@@ -536,21 +511,18 @@ export class UsersService extends AbstractUsersService {
     }
 
     membership.membershipStatus = "disabled";
-    await membership.save();
+    await this.memberships.save(membership);
 
     await this.sessionsService.revokeSession(userId);
     if (doc.organizationId === organizationId) {
-      const nextActive = await this.membershipModel
-        .findOne({
-          userId,
-          membershipStatus: "active",
-          deletedAt: null,
-        })
-        .sort({ updatedAt: -1 })
-        .exec();
+      const nextActive = await this.memberships.findOne({
+        userId,
+        membershipStatus: "active",
+        deletedAt: null,
+      });
       doc.organizationId = nextActive?.organizationId ?? organizationId;
     }
-    await doc.save();
+    await this.users.save(doc);
 
     return this.toResponseForOrganization(doc, organizationId);
   }
@@ -559,17 +531,15 @@ export class UsersService extends AbstractUsersService {
     userId: string,
     organizationId: string,
   ): Promise<UserResponse> {
-    const doc = await this.userModel.findOne({ _id: userId, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ _id: userId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("User not found");
 
-    const membership = await this.membershipModel
-      .findOne({
-        userId,
-        organizationId,
-        membershipStatus: "disabled",
-        deletedAt: null,
-      })
-      .exec();
+    const membership = await this.memberships.findOne({
+      userId,
+      organizationId,
+      membershipStatus: "disabled",
+      deletedAt: null,
+    });
     if (!membership) {
       throw new BadRequestException(
         "Aucun rattachement désactivé à réactiver pour cet utilisateur",
@@ -577,11 +547,11 @@ export class UsersService extends AbstractUsersService {
     }
 
     membership.membershipStatus = "active";
-    await membership.save();
+    await this.memberships.save(membership);
 
     if (!doc.organizationId?.trim()) {
       doc.organizationId = organizationId;
-      await doc.save();
+      await this.users.save(doc);
     }
 
     return this.toResponseForOrganization(doc, organizationId);
@@ -591,19 +561,16 @@ export class UsersService extends AbstractUsersService {
     if (body.organizationId === undefined) {
       throw new BadRequestException("organizationId is required");
     }
-    const doc = await this.userModel
-      .findOneAndUpdate(
-        { _id: id, ...activeDocumentFilter },
-        { $set: { organizationId: body.organizationId } },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.users.findOneAndUpdate(
+      { _id: id, ...activeDocumentFilter },
+      { $set: { organizationId: body.organizationId } },
+    );
     if (!doc) throw new NotFoundException("User not found");
     return this.toResponseForOrganization(doc, body.organizationId);
   }
 
   async findById(id: string, organizationId?: string): Promise<UserResponse | null> {
-    const doc = await this.userModel.findOne({ _id: id, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ _id: id, ...activeDocumentFilter });
     if (!doc) return null;
     await this.ensureMembershipsBackfill(doc);
     const scopedOrgId = organizationId?.trim() || doc.organizationId?.trim();
@@ -617,19 +584,17 @@ export class UsersService extends AbstractUsersService {
   }
 
   async listByOrganization(organizationId: string): Promise<UserResponse[]> {
-    const memberships = await this.membershipModel
-      .find({ organizationId, deletedAt: null })
-      .sort({ createdAt: 1 })
-      .exec();
+    const memberships = await this.memberships.find(
+      { organizationId, deletedAt: null },
+      { sort: { createdAt: 1 } },
+    );
 
     const userIds = memberships.map((m) => m.userId);
     if (userIds.length === 0) return [];
 
-    const users = await this.userModel
-      .find({ _id: { $in: userIds }, ...activeDocumentFilter })
-      .exec();
+    const users = await this.users.find({ _id: { $in: userIds }, ...activeDocumentFilter });
 
-    const byId = new Map(users.map((u) => [u._id.toString(), u]));
+    const byId = new Map(users.map((u) => [u.id, u]));
 
     const out: UserResponse[] = [];
     for (const m of memberships) {
@@ -648,10 +613,10 @@ export class UsersService extends AbstractUsersService {
 
   async listOrganizationMemberships(userId: string): Promise<OrganizationMembershipResponse[]> {
     await this.ensureMembershipsBackfillByUserId(userId);
-    const rows = await this.membershipModel
-      .find({ userId, deletedAt: null })
-      .sort({ createdAt: 1 })
-      .exec();
+    const rows = await this.memberships.find(
+      { userId, deletedAt: null },
+      { sort: { createdAt: 1 } },
+    );
     return rows.map((r) => toOrganizationMembershipResponse(r));
   }
 
@@ -662,10 +627,10 @@ export class UsersService extends AbstractUsersService {
     if (!body.organizationId?.trim()) {
       throw new BadRequestException("organizationId is required");
     }
-    const user = await this.userModel.findOne({ _id: userId, ...activeDocumentFilter }).exec();
+    const user = await this.users.findOne({ _id: userId, ...activeDocumentFilter });
     if (!user) throw new NotFoundException("User not found");
 
-    const doc = await this.membershipModel.findOneAndUpdate(
+    const doc = await this.memberships.findOneAndUpdate(
       { userId, organizationId: body.organizationId.trim() },
       {
         $set: {
@@ -675,7 +640,7 @@ export class UsersService extends AbstractUsersService {
         },
         $setOnInsert: { userId, organizationId: body.organizationId.trim() },
       },
-      { upsert: true, new: true },
+      { upsert: true },
     );
     if (!doc) {
       throw new BadRequestException("Impossible de créer le rattachement organisation.");
@@ -687,13 +652,10 @@ export class UsersService extends AbstractUsersService {
     if (!body.name?.trim()) {
       throw new BadRequestException("Le nom est requis");
     }
-    const doc = await this.userModel
-      .findOneAndUpdate(
-        { _id: id, ...activeDocumentFilter },
-        { $set: { name: body.name.trim() } },
-        { new: true },
-      )
-      .exec();
+    const doc = await this.users.findOneAndUpdate(
+      { _id: id, ...activeDocumentFilter },
+      { $set: { name: body.name.trim() } },
+    );
     if (!doc) throw new NotFoundException("User not found");
     if (!doc.organizationId?.trim()) {
       throw new BadRequestException("Organisation requise pour modifier le nom");
@@ -703,7 +665,7 @@ export class UsersService extends AbstractUsersService {
 
   async changePassword(id: string, body: ChangePasswordBody): Promise<void> {
     assertPasswordPolicy(body.newPassword);
-    const doc = await this.userModel.findOne({ _id: id, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ _id: id, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("User not found");
     if (!doc.passwordHash) {
       throw new BadRequestException("Ce compte n'a pas de mot de passe défini");
@@ -713,22 +675,19 @@ export class UsersService extends AbstractUsersService {
       throw new UnauthorizedException("Mot de passe actuel incorrect");
     }
     doc.passwordHash = await bcrypt.hash(body.newPassword, SALT_ROUNDS);
-    await doc.save();
+    await this.users.save(doc);
     await this.sessionsService.revokeSession(id);
   }
 
   async findFoundingAdminUserId(organizationId: string): Promise<string | null> {
     const orgId = organizationId?.trim();
     if (!orgId) return null;
-    const doc = await this.membershipModel
-      .findOne({
-        organizationId: orgId,
-        role: "admin",
-        deletedAt: null,
-        membershipStatus: { $in: ["active", "invited"] },
-      })
-      .sort({ createdAt: 1 })
-      .exec();
+    const doc = await this.memberships.findOne({
+      organizationId: orgId,
+      role: "admin",
+      deletedAt: null,
+      membershipStatus: { $in: ["active", "invited"] },
+    });
     return doc?.userId ?? null;
   }
 
@@ -736,7 +695,7 @@ export class UsersService extends AbstractUsersService {
     email: string,
     password: string,
   ): Promise<ValidateCredentialsResponse | null> {
-    const doc = await this.userModel.findOne({ email, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ email, ...activeDocumentFilter });
     if (!doc) return null;
     if (!doc.passwordHash) return null;
     const ok = await bcrypt.compare(password, doc.passwordHash);
@@ -745,7 +704,7 @@ export class UsersService extends AbstractUsersService {
     const emailVerified = isEmailVerified(doc);
     if (!emailVerified) {
       return {
-        id: doc._id.toString(),
+        id: doc.id,
         email: doc.email,
         name: doc.name,
         status: doc.status,
@@ -755,10 +714,10 @@ export class UsersService extends AbstractUsersService {
 
     await this.ensureMembershipsBackfill(doc);
 
-    const uid = doc._id.toString();
+    const uid = doc.id;
     if (!doc.organizationId?.trim()) {
       doc.lastLoginAt = new Date();
-      await doc.save();
+      await this.users.save(doc);
       return {
         id: uid,
         email: doc.email,
@@ -768,7 +727,7 @@ export class UsersService extends AbstractUsersService {
       };
     }
 
-    const memberships = await this.membershipModel.find({ userId: uid, deletedAt: null }).exec();
+    const memberships = await this.memberships.find({ userId: uid, deletedAt: null });
     const activeMembership =
       memberships.find(
         (m) => m.organizationId === doc.organizationId && m.membershipStatus === "active",
@@ -779,7 +738,7 @@ export class UsersService extends AbstractUsersService {
         doc.organizationId = activeMembership.organizationId;
       }
       doc.lastLoginAt = new Date();
-      await doc.save();
+      await this.users.save(doc);
       return {
         id: uid,
         organizationId: activeMembership.organizationId,
@@ -841,13 +800,12 @@ export class UsersService extends AbstractUsersService {
     }
 
     const [total, docs] = await Promise.all([
-      this.userModel.countDocuments(query).exec(),
-      this.userModel
-        .find(query)
-        .sort({ lastLoginAt: -1, createdAt: -1 })
-        .skip(offset)
-        .limit(limit)
-        .exec(),
+      this.users.count(query),
+      this.users.find(query, {
+        sort: { lastLoginAt: -1, createdAt: -1 },
+        skip: offset,
+        limit: limit,
+      }),
     ]);
 
     const users = await this.toPlatformUserSummaries(docs);
@@ -872,12 +830,8 @@ export class UsersService extends AbstractUsersService {
 
     let candidateIds: string[] | undefined;
     if (hasUserFilter) {
-      const candidates = await this.userModel
-        .find(query)
-        .select("_id")
-        .limit(PLATFORM_ACTIVE_CANDIDATE_CAP)
-        .exec();
-      candidateIds = candidates.map((d) => d._id.toString());
+      const candidates = await this.users.find(query, { limit: PLATFORM_ACTIVE_CANDIDATE_CAP });
+      candidateIds = candidates.map((d) => d.id);
       if (candidateIds.length === 0) {
         return { users: [], total: 0 };
       }
@@ -892,11 +846,9 @@ export class UsersService extends AbstractUsersService {
       return { users: [], total };
     }
 
-    const docs = await this.userModel
-      .find({ _id: { $in: userIds }, ...activeDocumentFilter })
-      .exec();
-    const byId = new Map(docs.map((d) => [d._id.toString(), d]));
-    const ordered = userIds.map((id) => byId.get(id)).filter(Boolean) as UserDocument[];
+    const docs = await this.users.find({ _id: { $in: userIds }, ...activeDocumentFilter });
+    const byId = new Map(docs.map((d) => [d.id, d]));
+    const ordered = userIds.map((id) => byId.get(id)).filter(Boolean) as UserRecord[];
     const users = await this.toPlatformUserSummaries(ordered);
     const lastSeenByUser = await this.sessionsService.getLatestLastSeenByUserIds(
       users.map((u) => u.id),
@@ -924,35 +876,30 @@ export class UsersService extends AbstractUsersService {
       ...activeDocumentFilter,
       email: { $not: excludedEmailRe },
     };
-    const userCount = await this.userModel.countDocuments(metricsUserFilter).exec();
+    const userCount = await this.users.count(metricsUserFilter);
 
     const since = new Date(Date.now() - PLATFORM_USER_ACTIVE_WITHIN_MS);
     const activeIds = await this.sessionsService.listAllDistinctUserIdsActiveSince(since);
     const connectedUserCount =
       activeIds.length === 0
         ? 0
-        : await this.userModel
-            .countDocuments({
-              ...metricsUserFilter,
-              _id: { $in: activeIds },
-            })
-            .exec();
+        : await this.users.count({
+            ...metricsUserFilter,
+            _id: { $in: activeIds },
+          });
 
-    const recentLoginDocs = await this.userModel
-      .find({
+    const recentLoginDocs = await this.users.find(
+      {
         ...metricsUserFilter,
         lastLoginAt: { $exists: true, $ne: null },
-      })
-      .sort({ lastLoginAt: -1 })
-      .limit(10)
-      .select({ email: 1, name: 1, organizationId: 1, lastLoginAt: 1 })
-      .lean()
-      .exec();
+      },
+      { sort: { lastLoginAt: -1 }, limit: 10 },
+    );
 
     const recentLogins = recentLoginDocs
       .filter((doc) => doc.lastLoginAt)
       .map((doc) => ({
-        userId: String(doc._id),
+        userId: doc.id,
         email: String(doc.email ?? ""),
         name: typeof doc.name === "string" && doc.name.trim() ? doc.name.trim() : undefined,
         organizationId:
@@ -967,24 +914,19 @@ export class UsersService extends AbstractUsersService {
 
   async listOrganizationIdsWithExcludedEmails(): Promise<string[]> {
     const excludedEmailRe = platformMetricsExcludedEmailDomainRegex();
-    const users = await this.userModel
-      .find({ ...activeDocumentFilter, email: excludedEmailRe })
-      .select({ organizationId: 1 })
-      .lean()
-      .exec();
+    const users = await this.users.find({ ...activeDocumentFilter, email: excludedEmailRe });
     const orgIds = new Set<string>();
     const userIds: string[] = [];
     for (const user of users) {
-      userIds.push(String(user._id));
+      userIds.push(user.id);
       const orgId = typeof user.organizationId === "string" ? user.organizationId.trim() : "";
       if (orgId) orgIds.add(orgId);
     }
     if (userIds.length > 0) {
-      const memberships = await this.membershipModel
-        .find({ userId: { $in: userIds }, deletedAt: null })
-        .select({ organizationId: 1 })
-        .lean()
-        .exec();
+      const memberships = await this.memberships.find({
+        userId: { $in: userIds },
+        deletedAt: null,
+      });
       for (const membership of memberships) {
         const orgId =
           typeof membership.organizationId === "string" ? membership.organizationId.trim() : "";
@@ -994,19 +936,17 @@ export class UsersService extends AbstractUsersService {
     return [...orgIds];
   }
 
-  private async toPlatformUserSummaries(docs: UserDocument[]): Promise<PlatformUserSummary[]> {
+  private async toPlatformUserSummaries(docs: UserRecord[]): Promise<PlatformUserSummary[]> {
     const users: PlatformUserSummary[] = [];
     for (const doc of docs) {
-      const uid = doc._id.toString();
+      const uid = doc.id;
       let role: UserRole | undefined;
       if (doc.organizationId?.trim()) {
-        const m = await this.membershipModel
-          .findOne({
-            userId: uid,
-            organizationId: doc.organizationId,
-            deletedAt: null,
-          })
-          .exec();
+        const m = await this.memberships.findOne({
+          userId: uid,
+          organizationId: doc.organizationId,
+          deletedAt: null,
+        });
         role = m?.role as UserRole | undefined;
       }
       users.push({
@@ -1017,7 +957,7 @@ export class UsersService extends AbstractUsersService {
         organizationId: doc.organizationId || undefined,
         role,
         lastLoginAt: doc.lastLoginAt?.toISOString(),
-        createdAt: doc.get("createdAt")?.toISOString(),
+        createdAt: doc.createdAt?.toISOString(),
       });
     }
     return users;
@@ -1033,9 +973,11 @@ export class UsersService extends AbstractUsersService {
     }
     if (ids.length === 0) return out;
 
-    const memberships = await this.membershipModel
-      .find({ organizationId: { $in: ids }, deletedAt: null, membershipStatus: "active" })
-      .exec();
+    const memberships = await this.memberships.find({
+      organizationId: { $in: ids },
+      deletedAt: null,
+      membershipStatus: "active",
+    });
 
     const userIdsByOrg = new Map<string, Set<string>>();
     for (const m of memberships) {
@@ -1048,12 +990,9 @@ export class UsersService extends AbstractUsersService {
     const users =
       allUserIds.length === 0
         ? []
-        : await this.userModel
-            .find({ _id: { $in: allUserIds }, ...activeDocumentFilter })
-            .select({ lastLoginAt: 1 })
-            .exec();
+        : await this.users.find({ _id: { $in: allUserIds }, ...activeDocumentFilter });
     const lastLoginByUser = new Map(
-      users.map((u) => [u._id.toString(), u.lastLoginAt?.toISOString()] as const),
+      users.map((u) => [u.id, u.lastLoginAt?.toISOString()] as const),
     );
 
     for (const [orgId, userIds] of userIdsByOrg) {
@@ -1074,25 +1013,23 @@ export class UsersService extends AbstractUsersService {
   }
 
   private async ensureMembershipsBackfillByUserId(userId: string): Promise<void> {
-    const doc = await this.userModel.findOne({ _id: userId, ...activeDocumentFilter }).exec();
+    const doc = await this.users.findOne({ _id: userId, ...activeDocumentFilter });
     if (doc) await this.ensureMembershipsBackfill(doc);
   }
 
-  private async ensureMembershipsBackfill(doc: UserDocument): Promise<void> {
+  private async ensureMembershipsBackfill(doc: UserRecord): Promise<void> {
     if (!doc.organizationId?.trim()) return;
 
-    const uid = doc._id.toString();
-    const count = await this.membershipModel
-      .countDocuments({ userId: uid, deletedAt: null })
-      .exec();
+    const uid = doc.id;
+    const count = await this.memberships.count({ userId: uid, deletedAt: null });
     if (count > 0) return;
 
-    const raw = await this.userModel.collection.findOne({ _id: new Types.ObjectId(uid) });
+    const raw = await this.users.findRawById(uid);
     const legacyRole = (raw?.role as UserRole | undefined) ?? DEFAULT_ROLE;
     const legacyLinked =
       (raw?.linkedOrganizationIds as string[] | undefined)?.filter(Boolean) ?? [];
 
-    await this.membershipModel.findOneAndUpdate(
+    await this.memberships.findOneAndUpdate(
       { userId: uid, organizationId: doc.organizationId },
       {
         $set: {
@@ -1102,12 +1039,12 @@ export class UsersService extends AbstractUsersService {
         },
         $setOnInsert: { userId: uid, organizationId: doc.organizationId },
       },
-      { upsert: true, new: true },
+      { upsert: true },
     );
 
     for (const oid of legacyLinked) {
       if (oid === doc.organizationId) continue;
-      await this.membershipModel.findOneAndUpdate(
+      await this.memberships.findOneAndUpdate(
         { userId: uid, organizationId: oid },
         {
           $set: {
@@ -1117,7 +1054,7 @@ export class UsersService extends AbstractUsersService {
           },
           $setOnInsert: { userId: uid, organizationId: oid },
         },
-        { upsert: true, new: true },
+        { upsert: true },
       );
     }
 
@@ -1125,27 +1062,29 @@ export class UsersService extends AbstractUsersService {
     if (legacyLinked.length > 0) unset.linkedOrganizationIds = "";
     if (raw?.role !== undefined) unset.role = "";
     if (Object.keys(unset).length > 0) {
-      await this.userModel.collection.updateOne({ _id: doc._id }, { $unset: unset });
+      await this.users.unsetFields(doc.id, unset);
     }
   }
 
-  private async storeEmailVerificationOtp(doc: UserDocument): Promise<string> {
+  private async storeEmailVerificationOtp(doc: UserRecord): Promise<string> {
     const code = String(randomInt(100_000, 1_000_000));
     doc.emailVerificationCodeHash = await bcrypt.hash(code, SALT_ROUNDS);
     doc.emailVerificationExpiresAt = new Date(Date.now() + EMAIL_OTP_TTL_MS);
     doc.emailVerificationSentAt = new Date();
     doc.emailVerified = false;
-    await doc.save();
+    await this.users.save(doc);
     return code;
   }
 
   private async toResponseForOrganization(
-    doc: UserDocument,
+    doc: UserRecord,
     organizationId: string,
   ): Promise<UserResponse> {
-    const membership = await this.membershipModel
-      .findOne({ userId: doc._id.toString(), organizationId, deletedAt: null })
-      .exec();
+    const membership = await this.memberships.findOne({
+      userId: doc.id,
+      organizationId,
+      deletedAt: null,
+    });
     if (!membership) {
       throw new NotFoundException(
         "Aucun rattachement organisation pour cet utilisateur (organization_memberships).",

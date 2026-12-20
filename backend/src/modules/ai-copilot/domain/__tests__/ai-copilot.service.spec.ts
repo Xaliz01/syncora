@@ -39,7 +39,7 @@ function fieldReportAction(): CopilotProposedAction {
 
 function sessionDoc(actions: CopilotProposedAction[], status: "pending" | "rejected" = "pending") {
   return {
-    _id: { toString: () => SESSION_ID },
+    id: SESSION_ID,
     organizationId: "org-1",
     userId: member.id,
     userName: "Alex",
@@ -50,47 +50,23 @@ function sessionDoc(actions: CopilotProposedAction[], status: "pending" | "rejec
     decision: null,
     message: undefined as string | undefined,
     actions,
-    get(key: string) {
-      if (key === "createdAt") return new Date("2026-11-12T10:00:00.000Z");
-      return undefined;
-    },
-    markModified: jest.fn(),
-    save: jest.fn(async function save(this: unknown) {
-      return this;
-    }),
+    createdAt: new Date("2026-11-12T10:00:00.000Z"),
   };
 }
 
 describe("AiCopilotService", () => {
   function setup() {
     const sessions = {
-      create: jest.fn(
-        async (input: Record<string, unknown>) =>
-          sessionDoc([], "pending") && {
-            ...sessionDoc((input.actions as CopilotProposedAction[]) ?? []),
-            ...input,
-            _id: { toString: () => SESSION_ID },
-            get(key: string) {
-              if (key === "createdAt") return new Date("2026-11-12T10:00:00.000Z");
-              return undefined;
-            },
-            markModified: jest.fn(),
-            save: jest.fn(async function save(this: unknown) {
-              return this;
-            }),
-          },
-      ),
-      findOne: jest.fn().mockReturnValue({ exec: async () => null }),
-      find: jest.fn().mockReturnValue({
-        sort: () => ({
-          skip: () => ({
-            limit: () => ({
-              select: () => ({ exec: async () => [] }),
-            }),
-          }),
-        }),
-      }),
-      countDocuments: jest.fn().mockReturnValue({ exec: async () => 0 }),
+      create: jest.fn(async (input: Record<string, unknown>) => ({
+        ...sessionDoc((input.actions as CopilotProposedAction[]) ?? []),
+        ...input,
+        id: SESSION_ID,
+        createdAt: new Date("2026-11-12T10:00:00.000Z"),
+      })),
+      findOne: jest.fn().mockResolvedValue(null),
+      find: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
+      save: jest.fn(async (record: unknown) => record),
     };
     const quota = {
       incrementIfAllowed: jest.fn().mockResolvedValue({
@@ -246,13 +222,13 @@ describe("AiCopilotService", () => {
   it("writes the field report only after confirm, and nothing on reject", async () => {
     const ctx = setup();
     const pending = sessionDoc([fieldReportAction()]);
-    ctx.sessions.findOne.mockReturnValue({ exec: async () => pending });
+    ctx.sessions.findOne.mockResolvedValue(pending);
     await ctx.service.decide(member, SESSION_ID, { decision: "reject" });
     expect(ctx.interventions.confirmFieldReport).not.toHaveBeenCalled();
     expect(pending.status).toBe("rejected");
 
     const again = sessionDoc([fieldReportAction()]);
-    ctx.sessions.findOne.mockReturnValue({ exec: async () => again });
+    ctx.sessions.findOne.mockResolvedValue(again);
     const confirmed = await ctx.service.decide(member, SESSION_ID, {
       decision: "confirm",
       actions: [
@@ -282,7 +258,7 @@ describe("AiCopilotService", () => {
       interventionStatus: { operation: "start", interventionId: INTERVENTION_ID },
     };
     const pending = sessionDoc([action]);
-    ctx.sessions.findOne.mockReturnValue({ exec: async () => pending });
+    ctx.sessions.findOne.mockResolvedValue(pending);
     const confirmed = await ctx.service.decide(member, SESSION_ID, {
       decision: "confirm",
       actions: [{ id: "a1" }],
@@ -307,7 +283,7 @@ describe("AiCopilotService", () => {
         lines: [{ description: "Déplacement", quantity: 1, unitPrice: null, tvaRate: 20 }],
       },
     };
-    ctx.sessions.findOne.mockReturnValue({ exec: async () => sessionDoc([action]) });
+    ctx.sessions.findOne.mockResolvedValue(sessionDoc([action]));
     await expect(
       ctx.service.decide(member, SESSION_ID, {
         decision: "confirm",
@@ -320,9 +296,7 @@ describe("AiCopilotService", () => {
 
   it("refuses to confirm a field report without the field-report permission", async () => {
     const ctx = setup();
-    ctx.sessions.findOne.mockReturnValue({
-      exec: async () => sessionDoc([fieldReportAction()]),
-    });
+    ctx.sessions.findOne.mockResolvedValue(sessionDoc([fieldReportAction()]));
     const limited: AuthUser = {
       ...member,
       permissions: ["ai.copilot", "cases.read"],
@@ -346,9 +320,7 @@ describe("AiCopilotService", () => {
     ctx.permissions.resolveEffectivePermissions.mockResolvedValue({
       permissions: member.permissions.filter((code) => code !== "ai.field_report"),
     });
-    ctx.sessions.findOne.mockReturnValue({
-      exec: async () => sessionDoc([fieldReportAction()]),
-    });
+    ctx.sessions.findOne.mockResolvedValue(sessionDoc([fieldReportAction()]));
     await expect(
       ctx.service.decide(member, SESSION_ID, {
         decision: "confirm",
@@ -416,7 +388,7 @@ describe("AiCopilotService", () => {
         invoiceDraft: { quoteId, caseId, customerName: "Leon Marchand" },
       },
     ];
-    ctx.sessions.findOne.mockReturnValue({ exec: async () => sessionDoc(actions) });
+    ctx.sessions.findOne.mockResolvedValue(sessionDoc(actions));
     const confirmed = await ctx.service.decide(billingUser, SESSION_ID, {
       decision: "confirm",
       actions: [{ id: "b1" }, { id: "b2" }],
@@ -445,6 +417,9 @@ describe("AiCopilotService", () => {
       organizationId: "org-1",
     });
     await ctx.service.listSessions(member, 20, 0);
-    expect(ctx.sessions.find).toHaveBeenCalledWith({ organizationId: "org-1" });
+    expect(ctx.sessions.find).toHaveBeenCalledWith(
+      { organizationId: "org-1" },
+      { sort: { createdAt: -1 }, skip: 0, limit: 20 },
+    );
   });
 });

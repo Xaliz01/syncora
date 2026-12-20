@@ -1,14 +1,11 @@
+import type { UserRecord } from "../../ports/driven/user.record";
 import type { AccountUserResponse, UserResponse } from "@planwise/shared";
-import type { UserDocument } from "../../driven/persistence/user.schema";
 
-export function isEmailVerified(doc: UserDocument): boolean {
+export function isEmailVerified(doc: UserRecord): boolean {
   return doc.emailVerified !== false;
 }
 
-export function hasValidEmailVerificationOtp(
-  doc: UserDocument,
-  nowMs: number = Date.now(),
-): boolean {
+export function hasValidEmailVerificationOtp(doc: UserRecord, nowMs: number = Date.now()): boolean {
   return Boolean(
     doc.emailVerificationCodeHash &&
     doc.emailVerificationExpiresAt &&
@@ -16,21 +13,21 @@ export function hasValidEmailVerificationOtp(
   );
 }
 
-export function toUserBaseResponse(doc: UserDocument): Omit<UserResponse, "role"> {
+export function toUserBaseResponse(doc: UserRecord): Omit<UserResponse, "role"> {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId!,
     email: doc.email,
     name: doc.name,
     status: doc.status,
-    createdAt: doc.get("createdAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
     lastLoginAt: doc.lastLoginAt?.toISOString(),
   };
 }
 
-export function toAccountUserResponse(doc: UserDocument): AccountUserResponse {
+export function toAccountUserResponse(doc: UserRecord): AccountUserResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     email: doc.email,
     name: doc.name,
     status: doc.status,

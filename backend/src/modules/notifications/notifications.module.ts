@@ -14,6 +14,18 @@ import { PushSubscriptionService } from "./domain/push-subscription.service";
 import { AbstractEmailService } from "./ports/driving/email.service.port";
 import { EmailService } from "./domain/email.service";
 import { CronRunRecorder } from "./domain/cron-run.recorder";
+import { AbstractCronRunRepository } from "./ports/driven/cron-run.repository.port";
+import { MongoCronRunRepository } from "./driven/persistence/cron-run.mongo.repository";
+import { AbstractNotificationPreferencesRepository } from "./ports/driven/notification-preferences.repository.port";
+import { MongoNotificationPreferencesRepository } from "./driven/persistence/notification-preferences.mongo.repository";
+import { AbstractNotificationRepository } from "./ports/driven/notification.repository.port";
+import { MongoNotificationRepository } from "./driven/persistence/notification.mongo.repository";
+import { AbstractPushSubscriptionRepository } from "./ports/driven/push-subscription.repository.port";
+import { MongoPushSubscriptionRepository } from "./driven/persistence/push-subscription.mongo.repository";
+import { AbstractSentReminderRepository } from "./ports/driven/sent-reminder.repository.port";
+import { MongoSentReminderRepository } from "./driven/persistence/sent-reminder.mongo.repository";
+import { AbstractNotificationsGatewayService } from "./ports/driving/notifications.gateway.service.port";
+import { NotificationsGatewayService } from "./domain/notifications.gateway.service";
 
 @Module({
   imports: [
@@ -29,6 +41,14 @@ import { CronRunRecorder } from "./domain/cron-run.recorder";
     ),
   ],
   providers: [
+    { provide: AbstractCronRunRepository, useClass: MongoCronRunRepository },
+    {
+      provide: AbstractNotificationPreferencesRepository,
+      useClass: MongoNotificationPreferencesRepository,
+    },
+    { provide: AbstractNotificationRepository, useClass: MongoNotificationRepository },
+    { provide: AbstractPushSubscriptionRepository, useClass: MongoPushSubscriptionRepository },
+    { provide: AbstractSentReminderRepository, useClass: MongoSentReminderRepository },
     { provide: AbstractNotificationsService, useClass: NotificationsService },
     {
       provide: AbstractNotificationPreferencesService,
@@ -36,15 +56,19 @@ import { CronRunRecorder } from "./domain/cron-run.recorder";
     },
     { provide: AbstractPushSubscriptionService, useClass: PushSubscriptionService },
     { provide: AbstractEmailService, useClass: EmailService },
+    { provide: AbstractNotificationsGatewayService, useClass: NotificationsGatewayService },
     CronRunRecorder,
   ],
   exports: [
-    MongooseModule,
     AbstractNotificationsService,
     AbstractNotificationPreferencesService,
     AbstractPushSubscriptionService,
     AbstractEmailService,
+    AbstractNotificationsGatewayService,
     CronRunRecorder,
+    AbstractNotificationPreferencesRepository,
+    AbstractNotificationRepository,
+    AbstractSentReminderRepository,
   ],
 })
-export class NotificationsDomainModule {}
+export class NotificationsModule {}

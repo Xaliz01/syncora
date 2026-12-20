@@ -1,42 +1,35 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { getModelToken } from "@nestjs/mongoose";
 import { PushSubscriptionService } from "../push-subscription.service";
 import { AbstractPushSubscriptionService } from "../../ports/driving/push-subscription.service.port";
+import { AbstractPushSubscriptionRepository } from "../../ports/driven/push-subscription.repository.port";
+import type { PushSubscriptionRecord } from "../../ports/driven/push-subscription.record";
 
 describe("PushSubscriptionService", () => {
   let service: PushSubscriptionService;
-  let mockSubscriptionModel: {
+  let subscriptions: {
     findOneAndUpdate: jest.Mock;
     deleteOne: jest.Mock;
     find: jest.Mock;
     deleteMany: jest.Mock;
   };
 
-  const mockSubDoc = (overrides: Record<string, unknown> = {}) => ({
-    _id: { toString: () => "sub-123" },
+  const mockSubDoc = (overrides: Partial<PushSubscriptionRecord> = {}): PushSubscriptionRecord => ({
+    id: "sub-123",
     userId: "user-1",
     organizationId: "org-1",
     endpoint: "https://push.example.com/sub1",
     p256dh: "test-p256dh",
     auth: "test-auth",
-    get: jest.fn((key: string) => (key === "createdAt" ? new Date("2025-01-01") : undefined)),
+    createdAt: new Date("2025-01-01"),
     ...overrides,
   });
 
   beforeEach(async () => {
-    mockSubscriptionModel = {
-      findOneAndUpdate: jest.fn().mockReturnValue({
-        exec: jest.fn().mockResolvedValue(null),
-      }),
-      deleteOne: jest.fn().mockReturnValue({
-        exec: jest.fn().mockResolvedValue({ deletedCount: 0 }),
-      }),
-      find: jest.fn().mockReturnValue({
-        exec: jest.fn().mockResolvedValue([]),
-      }),
-      deleteMany: jest.fn().mockReturnValue({
-        exec: jest.fn().mockResolvedValue({ deletedCount: 0 }),
-      }),
+    subscriptions = {
+      findOneAndUpdate: jest.fn().mockResolvedValue(null),
+      deleteOne: jest.fn().mockResolvedValue(0),
+      find: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn().mockResolvedValue(0),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -45,10 +38,7 @@ describe("PushSubscriptionService", () => {
           provide: AbstractPushSubscriptionService,
           useClass: PushSubscriptionService,
         },
-        {
-          provide: getModelToken("PushSubscription", "notifications"),
-          useValue: mockSubscriptionModel,
-        },
+        { provide: AbstractPushSubscriptionRepository, useValue: subscriptions },
       ],
     }).compile();
 
@@ -63,10 +53,7 @@ describe("PushSubscriptionService", () => {
 
   describe("register", () => {
     it("should upsert push subscription by endpoint", async () => {
-      const doc = mockSubDoc();
-      mockSubscriptionModel.findOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockResolvedValue(doc),
-      });
+      subscriptions.findOneAndUpdate.mockResolvedValue(mockSubDoc());
 
       const result = await service.register(
         "user-1",
@@ -76,7 +63,7 @@ describe("PushSubscriptionService", () => {
         "test-auth",
       );
 
-      expect(mockSubscriptionModel.findOneAndUpdate).toHaveBeenCalledWith(
+      expect(subscriptions.findOneAndUpdate).toHaveBeenCalledWith(
         { endpoint: "https://push.example.com/sub1" },
         {
           $set: {
@@ -86,7 +73,7 @@ describe("PushSubscriptionService", () => {
             auth: "test-auth",
           },
         },
-        { new: true, upsert: true },
+        { upsert: true },
       );
       expect(result.id).toBe("sub-123");
       expect(result.endpoint).toBe("https://push.example.com/sub1");
@@ -95,13 +82,11 @@ describe("PushSubscriptionService", () => {
 
   describe("unregister", () => {
     it("should delete subscription by userId and endpoint", async () => {
-      mockSubscriptionModel.deleteOne.mockReturnValue({
-        exec: jest.fn().mockResolvedValue({ deletedCount: 1 }),
-      });
+      subscriptions.deleteOne.mockResolvedValue(1);
 
       const result = await service.unregister("user-1", "https://push.example.com/sub1");
 
-      expect(mockSubscriptionModel.deleteOne).toHaveBeenCalledWith({
+      expect(subscriptions.deleteOne).toHaveBeenCalledWith({
         userId: "user-1",
         endpoint: "https://push.example.com/sub1",
       });

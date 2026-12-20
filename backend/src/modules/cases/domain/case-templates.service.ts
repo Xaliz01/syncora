@@ -1,29 +1,24 @@
 import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   activeDocumentFilter,
   type CaseTemplateResponse,
   type CreateCaseTemplateBody,
   type UpdateCaseTemplateBody,
 } from "@planwise/shared";
-import type { CaseTemplateDocument } from "../driven/persistence/case-template.schema";
 import { AbstractCaseTemplatesService } from "../ports/driving/case-templates.service.port";
 import { toTemplateResponse } from "./mappers/case-template.mapper";
 import { isDuplicateKeyError } from "./utils";
+import { AbstractCaseTemplateRepository } from "../ports/driven/case-template.repository.port";
 
 @Injectable()
 export class CaseTemplatesService extends AbstractCaseTemplatesService {
-  constructor(
-    @InjectModel("CaseTemplate", "cases")
-    private readonly templateModel: Model<CaseTemplateDocument>,
-  ) {
+  constructor(private readonly templates: AbstractCaseTemplateRepository) {
     super();
   }
 
   async createTemplate(body: CreateCaseTemplateBody): Promise<CaseTemplateResponse> {
     try {
-      const doc = await this.templateModel.create({
+      const doc = await this.templates.create({
         organizationId: body.organizationId,
         name: body.name,
         description: body.description,
@@ -49,17 +44,15 @@ export class CaseTemplatesService extends AbstractCaseTemplatesService {
   }
 
   async listTemplates(organizationId: string): Promise<CaseTemplateResponse[]> {
-    const docs = await this.templateModel
-      .find({ organizationId, ...activeDocumentFilter })
-      .sort({ createdAt: 1 })
-      .exec();
+    const docs = await this.templates.find(
+      { organizationId, ...activeDocumentFilter },
+      { sort: { createdAt: 1 } },
+    );
     return docs.map((d) => toTemplateResponse(d));
   }
 
   async getTemplate(id: string, organizationId: string): Promise<CaseTemplateResponse> {
-    const doc = await this.templateModel
-      .findOne({ _id: id, organizationId, ...activeDocumentFilter })
-      .exec();
+    const doc = await this.templates.findOne({ _id: id, organizationId, ...activeDocumentFilter });
     if (!doc) throw new NotFoundException("Template not found");
     return toTemplateResponse(doc);
   }
@@ -81,13 +74,10 @@ export class CaseTemplatesService extends AbstractCaseTemplatesService {
       }));
     }
     try {
-      const doc = await this.templateModel
-        .findOneAndUpdate(
-          { _id: id, organizationId: body.organizationId, ...activeDocumentFilter },
-          { $set: update },
-          { new: true },
-        )
-        .exec();
+      const doc = await this.templates.findOneAndUpdate(
+        { _id: id, organizationId: body.organizationId, ...activeDocumentFilter },
+        { $set: update },
+      );
       if (!doc) throw new NotFoundException("Template not found");
       return toTemplateResponse(doc);
     } catch (err: unknown) {
@@ -99,12 +89,10 @@ export class CaseTemplatesService extends AbstractCaseTemplatesService {
   }
 
   async deleteTemplate(id: string, organizationId: string): Promise<{ deleted: true }> {
-    const result = await this.templateModel
-      .updateOne(
-        { _id: id, organizationId, ...activeDocumentFilter },
-        { $set: { deletedAt: new Date() } },
-      )
-      .exec();
+    const result = await this.templates.updateOne(
+      { _id: id, organizationId, ...activeDocumentFilter },
+      { $set: { deletedAt: new Date() } },
+    );
     if (!result.matchedCount) throw new NotFoundException("Template not found");
     return { deleted: true };
   }

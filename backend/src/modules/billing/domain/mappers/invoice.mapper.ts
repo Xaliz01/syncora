@@ -1,9 +1,9 @@
+import type { InvoiceRecord } from "../../ports/driven/invoice.record";
 import type { LocalInvoiceResponse } from "@planwise/shared";
-import type { InvoiceDocument } from "../../driven/persistence/invoice.schema";
 
-export function toInvoiceResponse(doc: InvoiceDocument): LocalInvoiceResponse {
+export function toInvoiceResponse(doc: InvoiceRecord): LocalInvoiceResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     caseId: doc.caseId,
     quoteId: doc.quoteId,
@@ -23,8 +23,8 @@ export function toInvoiceResponse(doc: InvoiceDocument): LocalInvoiceResponse {
     caseTitle: doc.caseTitle,
     emailSends: doc.emailSends ?? [],
     interventionIds: doc.interventionIds ?? [],
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     finalizedAt: doc.finalizedAt?.toISOString(),
   };
 }

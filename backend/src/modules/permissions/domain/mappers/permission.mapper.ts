@@ -1,31 +1,31 @@
+import type { InvitationRecord } from "../../ports/driven/invitation.record";
+import type { UserPermissionAssignmentRecord } from "../../ports/driven/user-permission-assignment.record";
+import type { PermissionProfileRecord } from "../../ports/driven/permission-profile.record";
 import type {
   InvitationResponse,
   PermissionCode,
   PermissionProfileResponse,
   UserPermissionAssignmentResponse,
 } from "@planwise/shared";
-import type { PermissionProfileDocument } from "../../driven/persistence/permission-profile.schema";
-import type { UserPermissionAssignmentDocument } from "../../driven/persistence/user-permission-assignment.schema";
-import type { InvitationDocument } from "../../driven/persistence/invitation.schema";
 
 export function toProfileResponse(
-  doc: PermissionProfileDocument,
+  doc: PermissionProfileRecord,
   normalizePermissions: (permissions: PermissionCode[]) => PermissionCode[],
 ): PermissionProfileResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     name: doc.name,
     description: doc.description,
     permissions: normalizePermissions(doc.permissions as PermissionCode[]),
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     isTestData: doc.isTestData === true,
   };
 }
 
 export function toAssignmentResponse(
-  doc: UserPermissionAssignmentDocument,
+  doc: UserPermissionAssignmentRecord,
   profilePermissions: PermissionCode[],
   normalizePermissions: (permissions: PermissionCode[]) => PermissionCode[],
   mergePermissions: (first: PermissionCode[], second: PermissionCode[]) => PermissionCode[],
@@ -42,16 +42,16 @@ export function toAssignmentResponse(
     extraPermissions,
     revokedPermissions,
     effectivePermissions: normalizePermissions(effectivePermissions),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
   };
 }
 
 export function toInvitationResponse(
-  doc: InvitationDocument,
+  doc: InvitationRecord,
   normalizePermissions: (permissions: PermissionCode[]) => PermissionCode[],
 ): InvitationResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     organizationId: doc.organizationId,
     invitedUserId: doc.invitedUserId,
     invitedEmail: doc.invitedEmail,
@@ -62,7 +62,7 @@ export function toInvitationResponse(
     profileId: doc.profileId,
     extraPermissions: normalizePermissions(doc.extraPermissions as PermissionCode[]),
     revokedPermissions: normalizePermissions(doc.revokedPermissions as PermissionCode[]),
-    createdAt: doc.get("createdAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
     acceptedAt: doc.acceptedAt?.toISOString(),
   };
 }

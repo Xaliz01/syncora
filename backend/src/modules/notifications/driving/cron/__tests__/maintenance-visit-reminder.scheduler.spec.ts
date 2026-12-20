@@ -1,6 +1,7 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { getModelToken } from "@nestjs/mongoose";
 import { MaintenanceVisitReminderScheduler } from "../maintenance-visit-reminder.scheduler";
+import { AbstractNotificationPreferencesRepository } from "../../../ports/driven/notification-preferences.repository.port";
+import { AbstractNotificationRepository } from "../../../ports/driven/notification.repository.port";
 import { AbstractPushSubscriptionService } from "../../../ports/driving/push-subscription.service.port";
 import { AbstractEmailService } from "../../../ports/driving/email.service.port";
 import { CronRunRecorder } from "../../../domain/cron-run.recorder";
@@ -10,8 +11,8 @@ import { SubscriptionsService } from "../../../../subscriptions/domain/subscript
 
 describe("MaintenanceVisitReminderScheduler", () => {
   let scheduler: MaintenanceVisitReminderScheduler;
-  let mockPreferencesModel: { find: jest.Mock };
-  let mockNotificationModel: { create: jest.Mock };
+  let mockPreferences: { find: jest.Mock };
+  let mockNotifications: { create: jest.Mock };
   let mockContracts: { listReminderCandidates: jest.Mock; markReminded: jest.Mock };
   let mockUsers: { listByOrganization: jest.Mock; findById: jest.Mock };
   let mockSubscriptions: { getByOrganization: jest.Mock };
@@ -20,10 +21,8 @@ describe("MaintenanceVisitReminderScheduler", () => {
   let mockCronRunRecorder: { start: jest.Mock; finish: jest.Mock };
 
   beforeEach(async () => {
-    mockPreferencesModel = {
-      find: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue([]) }),
-    };
-    mockNotificationModel = { create: jest.fn().mockResolvedValue({}) };
+    mockPreferences = { find: jest.fn().mockResolvedValue([]) };
+    mockNotifications = { create: jest.fn().mockResolvedValue({}) };
     mockContracts = {
       listReminderCandidates: jest.fn().mockResolvedValue([]),
       markReminded: jest.fn().mockResolvedValue({}),
@@ -43,14 +42,8 @@ describe("MaintenanceVisitReminderScheduler", () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MaintenanceVisitReminderScheduler,
-        {
-          provide: getModelToken("NotificationPreferences", "notifications"),
-          useValue: mockPreferencesModel,
-        },
-        {
-          provide: getModelToken("Notification", "notifications"),
-          useValue: mockNotificationModel,
-        },
+        { provide: AbstractNotificationPreferencesRepository, useValue: mockPreferences },
+        { provide: AbstractNotificationRepository, useValue: mockNotifications },
         { provide: MaintenanceContractsService, useValue: mockContracts },
         { provide: AbstractUsersService, useValue: mockUsers },
         { provide: SubscriptionsService, useValue: mockSubscriptions },
@@ -76,7 +69,7 @@ describe("MaintenanceVisitReminderScheduler", () => {
 
     await scheduler.checkMaintenanceVisitReminders();
 
-    expect(mockNotificationModel.create).toHaveBeenCalledWith(
+    expect(mockNotifications.create).toHaveBeenCalledWith(
       expect.objectContaining({
         organizationId: "org-1",
         userId: "user-1",
@@ -100,7 +93,7 @@ describe("MaintenanceVisitReminderScheduler", () => {
 
     await scheduler.checkMaintenanceVisitReminders();
 
-    expect(mockNotificationModel.create).not.toHaveBeenCalled();
+    expect(mockNotifications.create).not.toHaveBeenCalled();
     expect(mockContracts.markReminded).not.toHaveBeenCalled();
   });
 });

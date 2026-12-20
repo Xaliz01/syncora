@@ -10,6 +10,12 @@ import { TeamsService } from "./domain/teams.service";
 import { AbstractAgencesService } from "./ports/driving/agences.service.port";
 import { AgencesService } from "./domain/agences.service";
 import { TestDataPurgeService } from "./domain/test-data-purge.service";
+import { AbstractAgenceRepository } from "./ports/driven/agence.repository.port";
+import { MongoAgenceRepository } from "./driven/persistence/agence.mongo.repository";
+import { AbstractTeamRepository } from "./ports/driven/team.repository.port";
+import { MongoTeamRepository } from "./driven/persistence/team.mongo.repository";
+import { AbstractTechnicianRepository } from "./ports/driven/technician.repository.port";
+import { MongoTechnicianRepository } from "./driven/persistence/technician.mongo.repository";
 
 @Module({
   imports: [
@@ -23,6 +29,9 @@ import { TestDataPurgeService } from "./domain/test-data-purge.service";
     ),
   ],
   providers: [
+    { provide: AbstractAgenceRepository, useClass: MongoAgenceRepository },
+    { provide: AbstractTeamRepository, useClass: MongoTeamRepository },
+    { provide: AbstractTechnicianRepository, useClass: MongoTechnicianRepository },
     { provide: AbstractTechniciansService, useClass: TechniciansService },
     { provide: AbstractTeamsService, useClass: TeamsService },
     { provide: AbstractAgencesService, useClass: AgencesService },
@@ -35,4 +44,4 @@ import { TestDataPurgeService } from "./domain/test-data-purge.service";
     TestDataPurgeService,
   ],
 })
-export class TechniciansDomainModule {}
+export class TechniciansModule {}

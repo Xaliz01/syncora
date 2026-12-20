@@ -1,9 +1,9 @@
+import type { OrganizationRecord } from "../../ports/driven/organization.record";
 import type { OrganizationResponse } from "@planwise/shared";
-import type { OrganizationDocument } from "../../driven/persistence/organization.schema";
 
-export function toOrganizationResponse(doc: OrganizationDocument): OrganizationResponse {
+export function toOrganizationResponse(doc: OrganizationRecord): OrganizationResponse {
   return {
-    id: doc._id.toString(),
+    id: doc.id,
     name: doc.name,
     siret: doc.siret,
     email: doc.email,
@@ -19,8 +19,8 @@ export function toOrganizationResponse(doc: OrganizationDocument): OrganizationR
     rcsLabel: doc.rcsLabel || undefined,
     vatNumber: doc.vatNumber || undefined,
     invoiceMentions: doc.invoiceMentions,
-    createdAt: doc.get("createdAt")?.toISOString(),
-    updatedAt: doc.get("updatedAt")?.toISOString(),
+    createdAt: doc.createdAt?.toISOString(),
+    updatedAt: doc.updatedAt?.toISOString(),
     trialTestData: doc.trialTestData
       ? {
           status: doc.trialTestData.status,

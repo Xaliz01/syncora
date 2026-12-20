@@ -5,8 +5,6 @@ import {
   NotFoundException,
   forwardRef,
 } from "@nestjs/common";
-import { InjectModel } from "@nestjs/mongoose";
-import { Model } from "mongoose";
 import {
   activeDocumentFilter,
   clampPagination,
@@ -28,8 +26,9 @@ import {
   assertOrganizationScopedListNest,
   assertOrganizationScopedResourceNest,
 } from "@planwise/shared/nest";
-import type { MaintenanceContractDocument } from "../driven/persistence/maintenance-contract.schema";
 import { AbstractCasesService } from "../ports/driving/cases.service.port";
+import { AbstractMaintenanceContractRepository } from "../ports/driven/maintenance-contract.repository.port";
+import type { MaintenanceContractRecord } from "../ports/driven/maintenance-contract.record";
 import {
   toMaintenanceContractResponse,
   toDashboardMaintenanceVisitItem,
@@ -70,19 +69,18 @@ function assertExclusiveAssignment(assigneeId?: string | null, teamId?: string |
   }
 }
 
-function resolveSchedulingMode(doc: MaintenanceContractDocument): MaintenanceSchedulingMode {
+function resolveSchedulingMode(doc: MaintenanceContractRecord): MaintenanceSchedulingMode {
   return parseMaintenanceSchedulingMode(doc.schedulingMode);
 }
 
-function resolveRemindBeforeDays(doc: MaintenanceContractDocument): MaintenanceRemindBeforeDays {
+function resolveRemindBeforeDays(doc: MaintenanceContractRecord): MaintenanceRemindBeforeDays {
   return parseMaintenanceRemindBeforeDays(doc.remindBeforeDays);
 }
 
 @Injectable()
 export class MaintenanceContractsService {
   constructor(
-    @InjectModel("MaintenanceContract", "cases")
-    private readonly contractModel: Model<MaintenanceContractDocument>,
+    private readonly contracts: AbstractMaintenanceContractRepository,
     @Inject(forwardRef(() => AbstractCasesService))
     private readonly casesService: AbstractCasesService,
   ) {}
@@ -109,7 +107,7 @@ export class MaintenanceContractsService {
     const schedulingMode = parseMaintenanceSchedulingMode(body.schedulingMode);
     const remindBeforeDays = parseMaintenanceRemindBeforeDays(body.remindBeforeDays);
 
-    const doc = await this.contractModel.create({
+    const doc = await this.contracts.create({
       organizationId: body.organizationId,
       customerId: body.customerId.trim(),
       siteId: body.siteId?.trim() || undefined,
@@ -166,13 +164,12 @@ export class MaintenanceContractsService {
     }
 
     const [total, docs] = await Promise.all([
-      this.contractModel.countDocuments(query).exec(),
-      this.contractModel
-        .find(query)
-        .sort({ nextDueDate: 1, updatedAt: -1 })
-        .skip(filters?.toSchedule ? 0 : offset)
-        .limit(filters?.toSchedule ? Math.max(limit + offset, 100) : limit)
-        .exec(),
+      this.contracts.count(query),
+      this.contracts.find(query, {
+        sort: { nextDueDate: 1, updatedAt: -1 },
+        skip: filters?.toSchedule ? 0 : offset,
+        limit: filters?.toSchedule ? Math.max(limit + offset, 100) : limit,
+      }),
     ]);
 
     let contracts = docs.map((d) => toMaintenanceContractResponse(d));
@@ -271,7 +268,7 @@ export class MaintenanceContractsService {
       throw new BadRequestException("La date de fin doit être postérieure au début");
     }
 
-    await doc.save();
+    await this.contracts.save(doc);
     return assertOrganizationScopedResourceNest(
       body.organizationId,
       toMaintenanceContractResponse(doc),
@@ -281,7 +278,7 @@ export class MaintenanceContractsService {
   async remove(organizationId: string, contractId: string): Promise<{ deleted: true }> {
     const doc = await this.findInOrg(organizationId, contractId);
     doc.deletedAt = new Date();
-    await doc.save();
+    await this.contracts.save(doc);
     return { deleted: true };
   }
 
@@ -302,7 +299,7 @@ export class MaintenanceContractsService {
     const due = toDateOnly(doc.nextDueDate);
     if (doc.endDate && due > doc.endDate) {
       doc.status = "ended";
-      await doc.save();
+      await this.contracts.save(doc);
       throw new BadRequestException("Le contrat est arrivé à échéance (date de fin dépassée)");
     }
 
@@ -366,7 +363,7 @@ export class MaintenanceContractsService {
     doc.lastGeneratedInterventionId = interventionRes.id;
     doc.schedulingPending = false;
     doc.reminderSentForDueDate = undefined;
-    await doc.save();
+    await this.contracts.save(doc);
 
     return {
       contract: assertOrganizationScopedResourceNest(
@@ -393,13 +390,11 @@ export class MaintenanceContractsService {
     const maxRemind = Math.max(...([7, 14, 30] as const));
     const horizon = addDaysDateOnly(today, maxRemind);
 
-    const candidates = await this.contractModel
-      .find({
-        status: "active",
-        nextDueDate: { $lte: horizon },
-        ...activeDocumentFilter,
-      })
-      .exec();
+    const candidates = await this.contracts.find({
+      status: "active",
+      nextDueDate: { $lte: horizon },
+      ...activeDocumentFilter,
+    });
 
     let succeeded = 0;
     let failed = 0;
@@ -409,7 +404,7 @@ export class MaintenanceContractsService {
       try {
         if (doc.endDate && doc.nextDueDate > doc.endDate) {
           doc.status = "ended";
-          await doc.save();
+          await this.contracts.save(doc);
           skipped += 1;
           continue;
         }
@@ -420,7 +415,7 @@ export class MaintenanceContractsService {
             skipped += 1;
             continue;
           }
-          await this.generateVisit(doc.organizationId, doc._id.toString());
+          await this.generateVisit(doc.organizationId, doc.id);
           succeeded += 1;
           continue;
         }
@@ -436,7 +431,7 @@ export class MaintenanceContractsService {
           continue;
         }
         doc.schedulingPending = true;
-        await doc.save();
+        await this.contracts.save(doc);
         succeeded += 1;
       } catch {
         failed += 1;
@@ -454,15 +449,14 @@ export class MaintenanceContractsService {
   /** Visites à programmer pour le dashboard (org). */
   async listVisitsToSchedule(organizationId: string): Promise<DashboardMaintenanceVisitItem[]> {
     const today = todayDateOnly();
-    const docs = await this.contractModel
-      .find({
+    const docs = await this.contracts.find(
+      {
         ...organizationScopeFilter(organizationId),
         ...activeDocumentFilter,
         ...this.toScheduleMongoFilter(today),
-      })
-      .sort({ nextDueDate: 1 })
-      .limit(100)
-      .exec();
+      },
+      { sort: { nextDueDate: 1 }, limit: 100 },
+    );
 
     const items = docs
       .filter((doc) => this.isInScheduleWindow(doc, today))
@@ -484,8 +478,8 @@ export class MaintenanceContractsService {
     const maxRemind = Math.max(...([7, 14, 30] as const));
     const horizon = addDaysDateOnly(today, maxRemind);
 
-    const docs = await this.contractModel
-      .find({
+    const docs = await this.contracts.find(
+      {
         status: "active",
         nextDueDate: { $lte: horizon },
         ...activeDocumentFilter,
@@ -494,10 +488,9 @@ export class MaintenanceContractsService {
           { schedulingMode: { $exists: false } },
           { schedulingMode: null },
         ],
-      })
-      .sort({ nextDueDate: 1 })
-      .limit(200)
-      .exec();
+      },
+      { sort: { nextDueDate: 1 }, limit: 200 },
+    );
 
     const results: MaintenanceContractResponse[] = [];
     for (const doc of docs) {
@@ -507,7 +500,7 @@ export class MaintenanceContractsService {
       if (doc.reminderSentForDueDate === doc.nextDueDate) continue;
       if (!doc.schedulingPending) {
         doc.schedulingPending = true;
-        await doc.save();
+        await this.contracts.save(doc);
       }
       results.push(toMaintenanceContractResponse(doc));
     }
@@ -521,7 +514,7 @@ export class MaintenanceContractsService {
     const doc = await this.findInOrg(organizationId, contractId);
     doc.reminderSentForDueDate = doc.nextDueDate;
     doc.schedulingPending = true;
-    await doc.save();
+    await this.contracts.save(doc);
     return assertOrganizationScopedResourceNest(organizationId, toMaintenanceContractResponse(doc));
   }
 
@@ -543,7 +536,7 @@ export class MaintenanceContractsService {
     };
   }
 
-  private isInScheduleWindow(doc: MaintenanceContractDocument, today: string): boolean {
+  private isInScheduleWindow(doc: MaintenanceContractRecord, today: string): boolean {
     if (doc.schedulingPending === true) return true;
     const remindDays = resolveRemindBeforeDays(doc);
     const windowStart = addDaysDateOnly(doc.nextDueDate, -remindDays);
@@ -564,14 +557,12 @@ export class MaintenanceContractsService {
   private async findInOrg(
     organizationId: string,
     contractId: string,
-  ): Promise<MaintenanceContractDocument> {
-    const doc = await this.contractModel
-      .findOne({
-        _id: contractId,
-        ...organizationScopeFilter(organizationId),
-        ...activeDocumentFilter,
-      })
-      .exec();
+  ): Promise<MaintenanceContractRecord> {
+    const doc = await this.contracts.findOne({
+      _id: contractId,
+      ...organizationScopeFilter(organizationId),
+      ...activeDocumentFilter,
+    });
     if (!doc) throw new NotFoundException("Contrat de maintenance introuvable");
     return doc;
   }
