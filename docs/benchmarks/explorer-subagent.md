@@ -1,6 +1,6 @@
 # Benchmark : bundle MCP via sous-agent explorer
 
-Protocole pour rejouer le scénario **Case Stock Summary** et comparer trois bras. Le benchmark lui-même se lance dans Cursor, sur la machine de l’opérateur. Ce dépôt ne contient pas les runs.
+Protocole pour rejouer le scénario **Case Stock Summary** et comparer quatre bras (A–D). Le benchmark lui-même se lance dans Cursor, sur la machine de l’opérateur. Ce dépôt ne contient pas les runs.
 
 ## Pourquoi ce test
 
@@ -29,9 +29,9 @@ Cette branche restaure le **minimum** pour relancer le MCP en local :
 - `.context-kit/guard-config.json` (plafond du bundle : 8 fichiers, ~4000 tokens) ;
 - génération de carte adaptée à `backend/` (l’ancien candidat `services/api` ne correspond plus à l’arbre).
 
-Non restauré, pour ne pas mélanger les leviers : hooks de garde context-kit, règle always-on, ADR. Les hooks de décembre (2,59 M) restent un résultat séparé, hors des trois bras ci-dessous.
+Non restauré, pour ne pas mélanger les leviers : hooks de garde context-kit, règle always-on, ADR. Les hooks de décembre (2,59 M) restent un résultat séparé, hors des bras A–D. Un bras E futur (D + ces hooks) n’est à envisager que si C ou D paraissent prometteurs.
 
-Après clone : `npm install`, puis `node scripts/benchmark-arm.mjs B` (ou `C`) compile le kit et régénère `.context-kit/repo-map.json`.
+Après clone : `npm install`, puis `node scripts/benchmark-arm.mjs B` (ou `C` / `D`) compile le kit et régénère `.context-kit/repo-map.json`.
 
 ## Scénario et prompt
 
@@ -61,17 +61,40 @@ Le serveur MCP context-kit est disponible. Tu peux appeler build_context_bundle 
 Avant d’explorer ou de modifier le code, lance le sous-agent explorer avec la tâche complète. N’appelle pas toi-même les outils MCP context-kit. Travaille uniquement à partir du résumé compact renvoyé (5 à 15 lignes). Si le résumé est incomplet, relance explorer ; ne demande pas le bundle brut.
 ```
 
-## Les trois bras
+**Bras D**
 
-| Bras | Agent principal                | MCP context-kit                                 | Sous-agent explorer    |
-| ---- | ------------------------------ | ----------------------------------------------- | ---------------------- |
-| A    | même modèle pour tous les runs | absent                                          | absent                 |
-| B    | même modèle                    | visible, l’agent principal peut l’appeler       | absent                 |
-| C    | même modèle                    | présent, réservé autant que possible à explorer | présent, lecture seule |
+```
+Orchestre sans lire les sources. 1) Lance explorer comme au bras C et n’utilise que son résumé. 2) Fige d’abord le contrat : types de réponse dans @planwise/shared et signature du port, via un premier writer (slice contract). 3) Lance ensuite un writer par couche, séquentiellement : domain, persistence, http, tests. Chaque writer ne lit que ses 2-3 fichiers plus le contrat figé, édite, lance ses tests ciblés, et renvoie un résumé d’environ 10 lignes. 4) Ne lis pas les fichiers source. Vérifie avec typecheck et tests ciblés ; en cas d’échec, renvoie le writer concerné. N’appelle pas les outils MCP context-kit.
+```
 
-Garder **le même modèle d’agent principal** sur les 9 runs minimum. Les runs de décembre utilisaient `grok-4.7` en effort high : reprendre ce choix s’il est encore disponible, et le noter. L’explorer est épinglé sur `composer-2.5` (variante standard, moins chère que Fast).
+## Les quatre bras
 
-Les hooks de garde context-kit restent **éteints** dans les trois bras, pour isoler MCP vs sous-agent. tokenprof sert uniquement à mesurer.
+| Bras | Agent principal                   | MCP context-kit                                 | Sous-agents                                       |
+| ---- | --------------------------------- | ----------------------------------------------- | ------------------------------------------------- |
+| A    | même modèle pour tous les runs    | absent                                          | aucun                                             |
+| B    | même modèle                       | visible, l’agent principal peut l’appeler       | aucun                                             |
+| C    | même modèle                       | présent, réservé autant que possible à explorer | explorer, lecture seule                           |
+| D    | orchestre, ne lit pas les sources | présent, réservé autant que possible à explorer | explorer + writers ; règle d’orchestration active |
+
+Garder **le même modèle d’agent principal** sur les 12 runs minimum. Les runs de décembre utilisaient `grok-4.7` en effort high : reprendre ce choix s’il est encore disponible, et le noter. L’explorer et le writer sont épinglés sur `composer-2.5` (variante standard, moins chère que Fast).
+
+Les hooks de garde context-kit restent **éteints** dans les bras A–D, pour isoler MCP vs sous-agents. tokenprof sert uniquement à mesurer.
+
+## Bras D — orchestrateur
+
+Le bras D reprend l’explorer du bras C, puis découpe l’écriture.
+
+1. L’agent principal lance `explorer` et ne garde que le résumé compact.
+2. Il fige le contrat **avant** toute autre tranche : types de réponse `@planwise/shared` et signature du port. Un premier `writer` (slice `contract`) écrit ce contrat. L’agent principal peut aussi l’écrire lui-même s’il ne lit pas les sources ; le protocole de référence utilise le writer.
+3. Un `writer` par couche : `domain` (use-case + port), `persistence`, `http` (controller + DTO + permissions + module), `tests`. Chaque writer ne lit que ses 2-3 fichiers plus le contrat figé, édite, lance ses tests ciblés, et renvoie fichiers changés, tests, résultat, points ouverts (~10 lignes max).
+4. Les writers ne touchent pas les fichiers d’une autre slice.
+5. L’agent principal ne lit pas les sources. Il vérifie avec typecheck + tests ciblés et renvoie un writer en cas d’échec.
+
+**Choix séquentiel.** Les writers tournent l’un après l’autre. Case Stock Summary partage des types, ports et le module Nest : les fichiers ne sont pas disjoints. Le parallèle n’est autorisé que si deux slices n’ont aucun fichier en commun ; ce n’est pas le cas ici. Le noter dans le tableau si un run a parallélisé.
+
+La règle `.cursor/rules/benchmark-arm-d.mdc` n’est installée que par `node scripts/benchmark-arm.mjs D`. Elle n’est pas commitée. `planwise.mdc` n’est pas modifié.
+
+Définitions : `.cursor/agents/explorer.md`, `.cursor/agents/writer.md` (le writer n’est visible que dans le bras D).
 
 ## Préparer la machine
 
@@ -95,16 +118,18 @@ Optionnel : ajouter `.context-kit/repo-map.json` à `.cursorignore` (déjà fait
 node scripts/benchmark-arm.mjs A
 node scripts/benchmark-arm.mjs B
 node scripts/benchmark-arm.mjs C
+node scripts/benchmark-arm.mjs D
 node scripts/benchmark-arm.mjs status
 ```
 
-- **A** retire `.cursor/mcp.json`, retire les hooks de scope, déplace `.cursor/agents/explorer.md` vers `.cursor/benchmark-disabled/`.
-- **B** compile context-kit si besoin, génère la carte, écrit `.cursor/mcp.json`, cache l’explorer.
-- **C** comme B, remet `explorer.md`, écrit des hooks `subagentStart` + `beforeMCPExecution` (`scripts/benchmark-mcp-scope.mjs`).
+- **A** retire `.cursor/mcp.json`, retire les hooks de scope, cache explorer et writer, retire la règle D.
+- **B** compile context-kit si besoin, génère la carte, écrit `.cursor/mcp.json`, cache explorer et writer.
+- **C** comme B, remet `explorer.md`, écrit des hooks `subagentStart` + `beforeMCPExecution` (`scripts/benchmark-mcp-scope.mjs`), cache le writer.
+- **D** comme C, remet aussi `writer.md`, installe `.cursor/rules/benchmark-arm-d.mdc` depuis `docs/benchmarks/arm-d-orchestrator.mdc`.
 
-Recharger Cursor après chaque changement. `.cursor/mcp.json` et `.cursor/hooks.json` sont gitignorés : le bras actif est un état local, pas un commit.
+Recharger Cursor après chaque changement. `.cursor/mcp.json`, `.cursor/hooks.json` et `.cursor/rules/benchmark-arm-d.mdc` sont gitignorés : le bras actif est un état local, pas un commit.
 
-Si tokenprof a été installé en mode Team, ses hooks projet vivent aussi dans `.cursor/hooks.json`. Dans ce cas, préférer le mode Personal (`~/.cursor/hooks.json`) avant ce benchmark, sinon le bras C écrase le fichier projet.
+Si tokenprof a été installé en mode Team, ses hooks projet vivent aussi dans `.cursor/hooks.json`. Dans ce cas, préférer le mode Personal (`~/.cursor/hooks.json`) avant ce benchmark, sinon les bras C et D écrasent le fichier projet.
 
 ## Déroulé d’un run
 
@@ -123,7 +148,7 @@ npx tokenprof mark <sessionId> --task case-stock-summary --pass
 
 7. Noter l’id de session parent (pas l’id du sous-agent).
 
-Minimum **3 runs par bras** (9 chats). La variance de décembre (baseline 3,92 M vs 4,95 M) l’impose. Enchaîner A1 B1 C1 A2 B2 C2 A3 B3 C3 plutôt que trois A d’affilée, pour limiter un biais d’échauffement.
+Minimum **3 runs par bras** (12 chats). La variance de décembre (baseline 3,92 M vs 4,95 M) l’impose. Enchaîner A1 B1 C1 D1 A2 B2 C2 D2 A3 B3 C3 D3 plutôt que trois A d’affilée, pour limiter un biais d’échauffement.
 
 ## Enregistrer avec tokenprof
 
@@ -137,19 +162,33 @@ Comparer des sessions **parent**. `compare` rattache un id enfant à son parent.
 
 Les totaux parent (`Estimated cost`, tokens d’entrée / cache / sortie du `stop` Cursor) **excluent les sous-agents**. Ne pas classer les bras sur ces lignes.
 
-Comparer A, B et C sur la ligne **Cost with subagent estimate**. Cette ligne additionne le coût parent mesuré et l’estimation sous-agent. Elle n’est fiable pour le bras C que si tokenprof contient la [PR #46](https://github.com/Xaliz01/tokenprof/pull/46) : sans elle, un transcript enfant qui se termine sur un appel d’outil peut omettre le résultat MCP (`build_context_bundle`) en fin de transcript.
+Comparer A, B, C et D sur la ligne **Cost with subagent estimate**. Cette ligne additionne le coût parent mesuré et l’estimation sous-agent. Elle n’est fiable pour les bras C et D que si tokenprof contient la [PR #46](https://github.com/Xaliz01/tokenprof/pull/46) : sans elle, un transcript enfant qui se termine sur un appel d’outil peut omettre le résultat MCP (`build_context_bundle`) en fin de transcript.
 
 Lire aussi, pour contrôle :
 
 - tokens parent (mesure, hors sous-agents) ;
 - **Subagent cost estimate** ;
-- pour le bras C : nombre de sous-agents et appels d’outils parent vs enfant.
+- nombre de sous-agents lancés (`inspect` / `compare`) ;
+- pour les bras C et D : appels d’outils parent vs enfant.
 
-Vérifier aussi, pour le bras C :
+Vérifier aussi, pour les bras C et D :
 
 - l’explorer a bien été lancé ;
 - le bundle n’apparaît pas dans le transcript parent ;
 - si l’agent principal a quand même appelé `build_context_bundle`, le run est contaminé : le marquer et le refaire.
+
+Pour le bras D, mesurer en plus :
+
+- nombre de sous-agents lancés (explorer + writer contract + un writer par couche, plus les relances) ;
+- lectures dupliquées : un même fichier lu par plusieurs sous-agents (`inspect`, ventilation parent / enfants) ;
+- si l’agent principal a lu des sources complètes, le run est hors protocole.
+
+## Risques du bras D
+
+- **Lectures dupliquées** : chaque writer relit le contrat et parfois les mêmes fichiers voisins. Le coût sous-agent peut dépasser le gain d’isolation.
+- **Coût fixe de démarrage** : chaque sous-agent repart d’un contexte vide (consigne système, outils, résumé). Cinq writers + explorer, c’est six démarrages.
+- **Contrat mal figé** : si les types shared ou la signature du port dérivent, les slices suivantes compilent contre un contrat périmé.
+- **Conflits de fichiers** : deux writers sur le même fichier (module Nest, `packages/shared`) s’écrasent. D’où le séquentiel par défaut.
 
 ## Qualité (un run moins cher ne suffit pas)
 
@@ -177,16 +216,20 @@ Un run moins cher mais faux est un échec. `compare --require-success` ignore le
 | C    | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
 | C    | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
 | C    | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
+| D    | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
+| D    | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
+| D    | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
 
 Médiane par bras (runs pass uniquement) :
 
-| Bras | Médiane tokens in parent (hors sous-agents) | Médiane Cost with subagent estimate | Runs pass / 3 |
-| ---- | ------------------------------------------- | ----------------------------------- | ------------- |
-| A    |                                             |                                     |               |
-| B    |                                             |                                     |               |
-| C    |                                             |                                     |               |
+| Bras | Médiane tokens in parent (hors sous-agents) | Médiane Cost with subagent estimate | Médiane sous-agents | Runs pass / 3 |
+| ---- | ------------------------------------------- | ----------------------------------- | ------------------- | ------------- |
+| A    |                                             |                                     |                     |               |
+| B    |                                             |                                     |                     |               |
+| C    |                                             |                                     |                     |               |
+| D    |                                             |                                     |                     |               |
 
-Comparer C à A et C à B sur la médiane de **Cost with subagent estimate**. Les totaux parent seuls excluent les sous-agents.
+Comparer C et D à A et B sur la médiane de **Cost with subagent estimate**. Les totaux parent seuls excluent les sous-agents. Pour D, reporter aussi le nombre de sous-agents et les lectures dupliquées.
 
 ## Portée MCP des sous-agents Cursor (incertain)
 
@@ -197,12 +240,12 @@ Documentation Cursor (subagents, mise à jour déc. 2026) :
 - les sous-agents **héritent de tous les outils du parent**, MCP compris ;
 - `readonly: true` bloque les éditions et le shell qui modifie l’état ; il ne filtre pas le MCP.
 
-Conséquence : on ne peut pas, via le frontmatter, donner context-kit à l’explorer et le cacher à l’agent principal. Le bras C combine donc :
+Conséquence : on ne peut pas, via le frontmatter, donner context-kit à l’explorer et le cacher à l’agent principal. Les bras C et D combinent donc :
 
 1. consigne de prompt (l’agent principal ne doit pas appeler le MCP) ;
 2. hook best-effort qui refuse `context-kit` quand `conversation_id` est celui du chat parent enregistré au `subagentStart`.
 
-Incertitudes à vérifier au premier run C :
+Incertitudes à vérifier au premier run C ou D :
 
 - le payload `beforeMCPExecution` d’un sous-agent porte-t-il l’id enfant ou l’id parent ?
 - `subagent_type` vaut-il `explorer` pour un agent projet ?
@@ -212,8 +255,12 @@ Si le hook bloque l’explorer, retirer `.cursor/hooks.json` et ne garder que la
 
 Les sous-agents cloud n’utilisent pas le MCP local : ce protocole vise une session Cursor locale.
 
+## Bras E (futur, hors de ce protocole)
+
+Si C ou D paraissent prometteurs, un bras E pourra reprendre D et réactiver les hooks de garde context-kit du run à 2,59 M. Ne pas le mélanger aux mesures A–D.
+
 ## Hors scope
 
-- Relancer les hooks de garde context-kit (résultat 2,59 M) dans ces trois bras.
+- Relancer les hooks de garde context-kit (résultat 2,59 M) dans les bras A–D.
 - Publier `@planwise/context-kit` sur npm.
 - Modifier `planwise.mdc`.

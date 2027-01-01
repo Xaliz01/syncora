@@ -54,3 +54,4 @@ tools/context-kit/tmp/
 .cursor/mcp.json
 .cursor/hooks.json
 .cursor/benchmark-disabled/
+.cursor/rules/benchmark-arm-d.mdc

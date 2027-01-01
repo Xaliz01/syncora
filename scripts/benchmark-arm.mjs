@@ -2,14 +2,16 @@
 /**
  * Switch local Cursor config between benchmark arms.
  *
- *   node scripts/benchmark-arm.mjs A|B|C|status
+ *   node scripts/benchmark-arm.mjs A|B|C|D|status
  *
  * A — baseline, no context-kit MCP, no explorer
  * B — context-kit MCP visible to the main agent
  * C — context-kit MCP + explorer subagent; parent MCP calls denied when the hook can tell
+ * D — arm C + writer subagent + orchestrator rule
  *
  * Writes gitignored files only: .cursor/mcp.json, .cursor/hooks.json,
- * and moves .cursor/agents/explorer.md out of the way for arms A and B.
+ * .cursor/rules/benchmark-arm-d.mdc, and moves explorer/writer agent files
+ * out of the way when the arm must not expose them.
  */
 import { spawnSync } from "node:child_process";
 import {
@@ -27,10 +29,14 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const arm = (process.argv[2] || "status").toUpperCase();
 const explorerSrc = join(root, ".cursor/agents/explorer.md");
+const writerSrc = join(root, ".cursor/agents/writer.md");
 const explorerDisabledDir = join(root, ".cursor/benchmark-disabled");
 const explorerDisabled = join(explorerDisabledDir, "explorer.md");
+const writerDisabled = join(explorerDisabledDir, "writer.md");
 const mcpPath = join(root, ".cursor/mcp.json");
 const hooksPath = join(root, ".cursor/hooks.json");
+const armDRule = join(root, ".cursor/rules/benchmark-arm-d.mdc");
+const armDRuleSrc = join(root, "docs/benchmarks/arm-d-orchestrator.mdc");
 const cliJs = join(root, "tools/context-kit/dist/cli.js");
 
 function run(command, args) {
@@ -51,21 +57,37 @@ function ensureKit() {
   run("node", [cliJs, "generate-map", "--root", root]);
 }
 
-function hideExplorer() {
+function hideAgent(src, disabled) {
   mkdirSync(explorerDisabledDir, { recursive: true });
-  if (existsSync(explorerSrc)) {
-    renameSync(explorerSrc, explorerDisabled);
+  if (existsSync(src)) {
+    renameSync(src, disabled);
   }
 }
 
+function showAgent(src, disabled, fallback) {
+  mkdirSync(dirname(src), { recursive: true });
+  if (!existsSync(src) && existsSync(disabled)) {
+    renameSync(disabled, src);
+  }
+  if (!existsSync(src) && existsSync(fallback)) {
+    copyFileSync(fallback, src);
+  }
+}
+
+function hideExplorer() {
+  hideAgent(explorerSrc, explorerDisabled);
+}
+
 function showExplorer() {
-  mkdirSync(dirname(explorerSrc), { recursive: true });
-  if (!existsSync(explorerSrc) && existsSync(explorerDisabled)) {
-    renameSync(explorerDisabled, explorerSrc);
-  }
-  if (!existsSync(explorerSrc) && existsSync(join(root, "docs/benchmarks/explorer.md"))) {
-    copyFileSync(join(root, "docs/benchmarks/explorer.md"), explorerSrc);
-  }
+  showAgent(explorerSrc, explorerDisabled, join(root, "docs/benchmarks/explorer.md"));
+}
+
+function hideWriter() {
+  hideAgent(writerSrc, writerDisabled);
+}
+
+function showWriter() {
+  showAgent(writerSrc, writerDisabled, join(root, "docs/benchmarks/writer.md"));
 }
 
 function writeMcp() {
@@ -94,7 +116,7 @@ function clearMcp() {
   if (existsSync(mcpPath)) rmSync(mcpPath);
 }
 
-function writeArmCHooks() {
+function writeScopeHooks() {
   mkdirSync(dirname(hooksPath), { recursive: true });
   const command = "node scripts/benchmark-mcp-scope.mjs";
   writeFileSync(
@@ -126,19 +148,33 @@ function clearHooks() {
   }
 }
 
+function installArmDRule() {
+  mkdirSync(dirname(armDRule), { recursive: true });
+  copyFileSync(armDRuleSrc, armDRule);
+}
+
+function clearArmDRule() {
+  if (existsSync(armDRule)) rmSync(armDRule);
+}
+
 function status() {
   const explorerOn = existsSync(explorerSrc);
+  const writerOn = existsSync(writerSrc);
   const mcpOn = existsSync(mcpPath);
   const hooksOn =
     existsSync(hooksPath) && readFileSync(hooksPath, "utf8").includes("benchmark-mcp-scope.mjs");
+  const ruleOn = existsSync(armDRule);
   let guess = "unknown";
-  if (!mcpOn && !explorerOn && !hooksOn) guess = "A";
-  else if (mcpOn && !explorerOn && !hooksOn) guess = "B";
-  else if (mcpOn && explorerOn) guess = "C";
+  if (!mcpOn && !explorerOn && !writerOn && !hooksOn && !ruleOn) guess = "A";
+  else if (mcpOn && !explorerOn && !writerOn && !hooksOn && !ruleOn) guess = "B";
+  else if (mcpOn && explorerOn && !writerOn && hooksOn && !ruleOn) guess = "C";
+  else if (mcpOn && explorerOn && writerOn && hooksOn && ruleOn) guess = "D";
   console.log(`arm guess: ${guess}`);
   console.log(`mcp.json: ${mcpOn ? "present" : "absent"}`);
   console.log(`explorer.md: ${explorerOn ? "present" : "absent"}`);
+  console.log(`writer.md: ${writerOn ? "present" : "absent"}`);
   console.log(`scope hooks: ${hooksOn ? "present" : "absent"}`);
+  console.log(`arm D rule: ${ruleOn ? "present" : "absent"}`);
 }
 
 if (arm === "STATUS") {
@@ -146,25 +182,38 @@ if (arm === "STATUS") {
   process.exit(0);
 }
 
-if (!["A", "B", "C"].includes(arm)) {
-  console.error("Usage: node scripts/benchmark-arm.mjs A|B|C|status");
+if (!["A", "B", "C", "D"].includes(arm)) {
+  console.error("Usage: node scripts/benchmark-arm.mjs A|B|C|D|status");
   process.exit(1);
 }
 
 if (arm === "A") {
   clearMcp();
   clearHooks();
+  clearArmDRule();
   hideExplorer();
+  hideWriter();
 } else if (arm === "B") {
   ensureKit();
   writeMcp();
   clearHooks();
+  clearArmDRule();
   hideExplorer();
+  hideWriter();
+} else if (arm === "C") {
+  ensureKit();
+  writeMcp();
+  writeScopeHooks();
+  clearArmDRule();
+  showExplorer();
+  hideWriter();
 } else {
   ensureKit();
   writeMcp();
-  writeArmCHooks();
+  writeScopeHooks();
   showExplorer();
+  showWriter();
+  installArmDRule();
 }
 
 console.log(`Switched to arm ${arm}. Reload the Cursor window so MCP, hooks, and agents refresh.`);
