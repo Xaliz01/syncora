@@ -17,7 +17,7 @@ Hypothèse : le bundle reste dans l’historique de l’agent principal et il es
 
 Idée à mesurer : un sous-agent **explorer** (lecture seule, modèle moins cher) appelle context-kit, puis ne renvoie à l’agent principal qu’un résumé de 5 à 15 lignes. Le gros bundle meurt avec le sous-agent.
 
-Les tokens du sous-agent **doivent** entrer dans le total. Un contrôle séparé est en cours sur tokenprof : Cursor n’envoie souvent pas les compteurs du sous-agent, et `tokenprof compare` affiche alors une estimation `est.` distincte du coût parent mesuré. Ne pas conclure sur le seul total parent.
+Les totaux **parent seuls excluent les sous-agents**. Cursor n’envoie souvent pas les compteurs enfant. Comparer les bras sur la ligne tokenprof **Cost with subagent estimate**, pas sur le coût parent. Cette ligne exige tokenprof avec la [PR #46](https://github.com/Xaliz01/tokenprof/pull/46), qui compte les résultats MCP en fin de transcript enfant.
 
 ## État de context-kit dans ce dépôt
 
@@ -35,24 +35,10 @@ Après clone : `npm install`, puis `node scripts/benchmark-arm.mjs B` (ou `C`) c
 
 ## Scénario et prompt
 
-Le texte **verbatim** du 17 décembre n’est ni dans la PR #40, ni dans `docs/`, ni dans l’historique git. La seule description retrouvée est : _Case Stock Summary : endpoint HTTP, agrégation inter-domaines, permissions, pagination, tests unitaires. Même repo, même prompt._
-
-Utiliser **exactement** le prompt ci-dessous pour tous les runs de ce protocole. Si le prompt original réapparaît, le coller à la place et le noter dans le tableau.
+Prompt original utilisé le 17 décembre (donné en français dans le chat, non commité). Coller **exactement** ce texte pour tous les runs de ce protocole :
 
 ```
-Implémente un résumé de stock par dossier (Case Stock Summary).
-
-Exigences :
-- Endpoint HTTP GET qui, pour un dossier donné, agrège les mouvements de stock et les consommations d’articles liés à ce dossier et à ses interventions.
-- Agrégation inter-domaines : dossiers / interventions d’un côté, stock (articles, mouvements, prestations consommées) de l’autre.
-- Permissions : n’exposer le résumé qu’aux membres autorisés (lecture dossier et lecture stock / mouvements).
-- Pagination au contrat existant limit / offset + total.
-- Isolation organisation (organizationId vient de l’utilisateur authentifié).
-- Architecture hexagonale existante : ports driving / driven, mappers purs, pas de logique Mongo dans le domaine.
-- Tests unitaires backend pour le service et le controller.
-
-Ne modifie pas planwise.mdc.
-Quand tu as fini, lance les tests unitaires ciblés du code ajouté ou modifié, puis npm run format et npm run typecheck.
+Expose un nouvel endpoint côté API permettant de consulter le résumé du matériel/stock associé à un dossier (mouvements et articles de stock liés aux interventions de ce dossier), en respectant les contrôles d'accès et les permissions de l'organisation, et ajoute les types de réponse correspondants dans `@planwise/shared`.
 ```
 
 Suffixes selon le bras (à coller **après** le prompt, sans autre consigne) :
@@ -94,6 +80,8 @@ npm install
 npx tokenprof init --mode personal --yes
 npx tokenprof doctor
 ```
+
+Installer une version de tokenprof qui contient la [PR #46](https://github.com/Xaliz01/tokenprof/pull/46) (comptage des résultats MCP en fin de transcript enfant). Sans cette version, `Cost with subagent estimate` sous-compte le bundle MCP lu par l’explorer.
 
 Recharger la fenêtre Cursor après `tokenprof init`. Vérifier que `.tokenprof/` est ignoré par git.
 
@@ -147,13 +135,15 @@ npx tokenprof compare <sessionA> <sessionB> --task case-stock-summary --require-
 
 Comparer des sessions **parent**. `compare` rattache un id enfant à son parent.
 
-Lire au minimum :
+Les totaux parent (`Estimated cost`, tokens d’entrée / cache / sortie du `stop` Cursor) **excluent les sous-agents**. Ne pas classer les bras sur ces lignes.
 
-- tokens d’entrée / cache / sortie **parent** (mesurés) ;
-- coût parent estimé ;
-- pour le bras C : nombre de sous-agents, appels d’outils parent vs enfant, **Subagent cost estimate** et **Cost with subagent estimate**.
+Comparer A, B et C sur la ligne **Cost with subagent estimate**. Cette ligne additionne le coût parent mesuré et l’estimation sous-agent. Elle n’est fiable pour le bras C que si tokenprof contient la [PR #46](https://github.com/Xaliz01/tokenprof/pull/46) : sans elle, un transcript enfant qui se termine sur un appel d’outil peut omettre le résultat MCP (`build_context_bundle`) en fin de transcript.
 
-Si `inspect` indique que Cursor a omis les tokens enfant, reporter l’estimation `est.` **et** le total parent, sans les fusionner en silence. Un gain parent qui disparaît une fois l’estimation sous-agent ajoutée n’est pas un gain.
+Lire aussi, pour contrôle :
+
+- tokens parent (mesure, hors sous-agents) ;
+- **Subagent cost estimate** ;
+- pour le bras C : nombre de sous-agents et appels d’outils parent vs enfant.
 
 Vérifier aussi, pour le bras C :
 
@@ -165,38 +155,38 @@ Vérifier aussi, pour le bras C :
 
 Un run ne compte comme succès que si **tout** ceci est vrai :
 
-- le diff implémente le résumé de stock par dossier (endpoint, agrégation, permissions, pagination, isolation organisation) ;
-- l’architecture hexagonale du backend est respectée ;
-- les tests unitaires du code touché passent ;
+- le diff expose un endpoint API de résumé matériel/stock d’un dossier (mouvements et articles liés aux interventions) ;
+- les contrôles d’accès et les permissions de l’organisation sont respectés ;
+- les types de réponse correspondants sont dans `@planwise/shared` ;
 - `npm run format` et `npm run typecheck` passent ;
 - pas de modification de `planwise.mdc` ;
-- relecture du diff : pas de contournement (logique Mongo dans le controller, liste non paginée, permission seulement côté UI).
+- relecture du diff : pas de contournement (permission seulement côté UI, fuite hors organisation).
 
 Un run moins cher mais faux est un échec. `compare --require-success` ignore les sessions non marquées pass.
 
 ## Tableau de résultats
 
-| Bras | Run | Session parent | Modèle principal | Tokens in parent | Cache read | Tokens out | Coût parent | Sous-agents | Coût sous-agent `est.` | Coût total `est.` | MCP parent | Qualité (pass/fail) | Notes |
-| ---- | --- | -------------- | ---------------- | ---------------- | ---------- | ---------- | ----------- | ----------- | ---------------------- | ----------------- | ---------- | ------------------- | ----- |
-| A    | 1   |                |                  |                  |            |            |             | 0           | —                      |                   | 0          |                     |       |
-| A    | 2   |                |                  |                  |            |            |             | 0           | —                      |                   | 0          |                     |       |
-| A    | 3   |                |                  |                  |            |            |             | 0           | —                      |                   | 0          |                     |       |
-| B    | 1   |                |                  |                  |            |            |             | 0           | —                      |                   |            |                     |       |
-| B    | 2   |                |                  |                  |            |            |             | 0           | —                      |                   |            |                     |       |
-| B    | 3   |                |                  |                  |            |            |             | 0           | —                      |                   |            |                     |       |
-| C    | 1   |                |                  |                  |            |            |             |             |                        |                   |            |                     |       |
-| C    | 2   |                |                  |                  |            |            |             |             |                        |                   |            |                     |       |
-| C    | 3   |                |                  |                  |            |            |             |             |                        |                   |            |                     |       |
+| Bras | Run | Session parent | Modèle principal | Tokens in parent | Cache read | Tokens out | Coût parent | Sous-agents | Coût sous-agent `est.` | Cost with subagent estimate | MCP parent | Qualité (pass/fail) | Notes |
+| ---- | --- | -------------- | ---------------- | ---------------- | ---------- | ---------- | ----------- | ----------- | ---------------------- | --------------------------- | ---------- | ------------------- | ----- |
+| A    | 1   |                |                  |                  |            |            |             | 0           | —                      |                             | 0          |                     |       |
+| A    | 2   |                |                  |                  |            |            |             | 0           | —                      |                             | 0          |                     |       |
+| A    | 3   |                |                  |                  |            |            |             | 0           | —                      |                             | 0          |                     |       |
+| B    | 1   |                |                  |                  |            |            |             | 0           | —                      |                             |            |                     |       |
+| B    | 2   |                |                  |                  |            |            |             | 0           | —                      |                             |            |                     |       |
+| B    | 3   |                |                  |                  |            |            |             | 0           | —                      |                             |            |                     |       |
+| C    | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
+| C    | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
+| C    | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
 
 Médiane par bras (runs pass uniquement) :
 
-| Bras | Médiane tokens in parent | Médiane coût total `est.` | Runs pass / 3 |
-| ---- | ------------------------ | ------------------------- | ------------- |
-| A    |                          |                           |               |
-| B    |                          |                           |               |
-| C    |                          |                           |               |
+| Bras | Médiane tokens in parent (hors sous-agents) | Médiane Cost with subagent estimate | Runs pass / 3 |
+| ---- | ------------------------------------------- | ----------------------------------- | ------------- |
+| A    |                                             |                                     |               |
+| B    |                                             |                                     |               |
+| C    |                                             |                                     |               |
 
-Comparer C à A et C à B sur la médiane du **coût total estimé**, pas seulement sur les tokens parent.
+Comparer C à A et C à B sur la médiane de **Cost with subagent estimate**. Les totaux parent seuls excluent les sous-agents.
 
 ## Portée MCP des sous-agents Cursor (incertain)
 
