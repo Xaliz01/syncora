@@ -1,0 +1,33 @@
+{
+  "name": "@planwise/context-kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cursor context-builder, session guard, and token-usage measurement kit.",
+  "bin": {
+    "context-kit": "dist/cli.js",
+    "context-kit-mcp": "dist/mcp-server.js",
+    "context-kit-guard": "dist/guard.js",
+    "context-kit-token-hook": "dist/token-hook.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "generate-map": "node dist/cli.js generate-map",
+    "mcp-server": "node dist/mcp-server.js",
+    "token-report": "node dist/cli.js token-report",
+    "token-report:sample": "node dist/cli.js token-report --sample",
+    "test": "jest --config jest.config.json",
+    "lint": "eslint \"src/**/*.ts\""
+  },
+  "dependencies": {
+    "ts-morph": "^24.0.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.15",
+    "typescript": "^5.6.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

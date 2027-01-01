@@ -2,7 +2,7 @@ import { execSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const roots = ["apps", "packages"];
+const roots = ["apps", "packages", "tools"];
 const workspaces = [];
 
 function addWorkspace(dir) {

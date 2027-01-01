@@ -39,3 +39,18 @@ playwright-report/
 
 # Documents upload
 uploads/
+
+# context-kit / benchmark runtime (local only)
+.context-kit/token-usage.jsonl
+.context-kit/guard-state/
+.context-kit/debug.log
+.context-kit/repo-map.json
+.context-kit/repo-map.md
+.context-kit/benchmark-mcp-scope.json
+.context-kit/.map-refresh.lock
+tools/context-kit/.context-kit/
+tools/context-kit/tmp/
+.tokenprof/
+.cursor/mcp.json
+.cursor/hooks.json
+.cursor/benchmark-disabled/
