@@ -3,7 +3,7 @@
  * Cursor read-guard for benchmark arm C+H.
  * Fail open on any error. State: .context-kit/guard/<conversation_id>.json
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import {
   countLines,
@@ -27,6 +27,17 @@ const root = process.env.CONTEXT_KIT_PROJECT_ROOT || process.cwd();
 const guardDir = join(root, ".context-kit", "guard");
 const indexPath = join(guardDir, "index.json");
 const configPath = join(root, ".context-kit", "read-guard.json");
+const errorsPath = join(guardDir, "errors.log");
+
+function logError(err) {
+  try {
+    mkdirSync(guardDir, { recursive: true });
+    const message = err && err.stack ? err.stack : String(err);
+    appendFileSync(errorsPath, `${new Date().toISOString()} ${message}\n`);
+  } catch {
+    // Logging must never block the fail-open path.
+  }
+}
 
 function readStdin() {
   return new Promise((resolve, reject) => {
@@ -77,7 +88,7 @@ function statePath(conversationId) {
 
 function loadState(conversationId) {
   const loaded = loadJson(statePath(conversationId), null);
-  if (loaded && typeof loaded === "object") return loaded;
+  if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) return loaded;
   return emptyState(conversationId);
 }
 
@@ -202,6 +213,7 @@ async function main() {
   allow();
 }
 
-main().catch(() => {
+main().catch((err) => {
+  logError(err);
   allow();
 });

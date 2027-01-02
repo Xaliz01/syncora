@@ -178,7 +178,7 @@ describe("read guard CLI", () => {
     const state = JSON.parse(
       readFileSync(join(root, ".context-kit", "guard", "cli-conv.json"), "utf8"),
     );
-    assert.equal(state.decisions.at(-1).permission, "deny");
+    assert.equal(state.decisions[state.decisions.length - 1].permission, "deny");
   });
 
   it("fails open on invalid JSON and allows Write", () => {

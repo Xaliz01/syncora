@@ -6,11 +6,33 @@
  * documented Cursor frontmatter field; this hook is best-effort.
  * Arm C installs it via scripts/benchmark-arm.mjs.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const root = process.env.CONTEXT_KIT_PROJECT_ROOT || process.cwd();
 const statePath = join(root, ".context-kit", "benchmark-mcp-scope.json");
+const errorsPath = join(root, ".context-kit", "guard", "errors.log");
+
+function logError(err) {
+  try {
+    mkdirSync(dirname(errorsPath), { recursive: true });
+    const message = err && err.stack ? err.stack : String(err);
+    appendFileSync(errorsPath, `${new Date().toISOString()} mcp-scope ${message}\n`);
+  } catch {
+    // Logging must never block the fail-open path.
+  }
+}
+
+process.on("uncaughtException", (err) => {
+  logError(err);
+  allow();
+  process.exit(0);
+});
+process.on("unhandledRejection", (err) => {
+  logError(err);
+  allow();
+  process.exit(0);
+});
 
 function readStdin() {
   return new Promise((resolve, reject) => {

@@ -25,6 +25,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -196,17 +197,21 @@ function saveHooksDoc(doc) {
   writeFileSync(hooksPath, JSON.stringify(doc, null, 2) + "\n");
 }
 
+function hookCommand(script) {
+  return `${JSON.stringify(process.execPath)} scripts/${script}`;
+}
+
 function setBenchmarkHooks({ scope, guard }) {
   const doc = readHooksDoc();
   stripHook(doc, SCOPE_HOOK);
   stripHook(doc, GUARD_HOOK);
   if (scope) {
-    const command = "node scripts/benchmark-mcp-scope.mjs";
+    const command = hookCommand("benchmark-mcp-scope.mjs");
     addHook(doc, "subagentStart", { command });
     addHook(doc, "beforeMCPExecution", { command, failClosed: false });
   }
   if (guard) {
-    const command = "node scripts/benchmark-read-guard.mjs";
+    const command = hookCommand("benchmark-read-guard.mjs");
     addHook(doc, "subagentStart", { command });
     addHook(doc, "preToolUse", { command, failClosed: false });
     addHook(doc, "beforeReadFile", { command, matcher: "Read", failClosed: false });
@@ -269,6 +274,27 @@ function status() {
   console.log(`read guard: ${guardOn ? "active" : "inactive"}`);
   console.log(`arm D rule: ${ruleOn ? "present" : "absent"}`);
   console.log(`quiet-verification rule: ${quietOn ? "present" : "absent"}`);
+  const guardDir = join(root, ".context-kit", "guard");
+  let stateFiles = [];
+  try {
+    stateFiles = readdirSync(guardDir).filter(
+      (name) => name.endsWith(".json") && name !== "index.json",
+    );
+  } catch {
+    stateFiles = [];
+  }
+  console.log(`guard state: ${stateFiles.length > 0 ? "present" : "absent"}`);
+  let lastError = "none";
+  try {
+    const lines = readFileSync(join(guardDir, "errors.log"), "utf8")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length > 0) lastError = lines[lines.length - 1];
+  } catch {
+    lastError = "none";
+  }
+  console.log(`guard last error: ${lastError}`);
   if (userMcpOn && projectMcpOn) {
     console.warn(
       "Duplicate context-kit: both ~/.cursor/mcp.json and .cursor/mcp.json register it.",

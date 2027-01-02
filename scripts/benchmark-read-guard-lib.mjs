@@ -18,6 +18,11 @@ export const MESSAGES = {
   explorerDone: "return your summary now",
 };
 
+/** JSON clone for Node 16, which lacks the global clone helper added in Node 17. */
+export function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
 export function mergeConfig(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   return {
@@ -129,7 +134,7 @@ function allow(state, meta) {
  * Does not mutate the caller's state object; returns the next state.
  */
 export function decideRead(state, config, { path, sliced, lineCount, event }) {
-  const next = structuredClone(state);
+  const next = cloneJson(state);
   const cfg = mergeConfig(config);
   const meta = { event, tool: "Read", path, sliced: Boolean(sliced) };
 
@@ -167,7 +172,7 @@ export function decideRead(state, config, { path, sliced, lineCount, event }) {
 }
 
 export function decideGrep(state, config, { event }) {
-  const next = structuredClone(state);
+  const next = cloneJson(state);
   const cfg = mergeConfig(config);
   const meta = { event, tool: "Grep" };
   if (!cfg.enabled) return allow(next, meta);
@@ -214,7 +219,7 @@ function decideExplorerAccess(state, cfg, meta) {
 export function decideBeforeReadFile(state, config, { path, lineCount }) {
   const last = state.lastRead;
   if (last && last.path === path && last.permission === "allow" && last.event === "preToolUse") {
-    const next = structuredClone(state);
+    const next = cloneJson(state);
     logDecision(next, {
       permission: "allow",
       event: "beforeReadFile",
@@ -226,7 +231,7 @@ export function decideBeforeReadFile(state, config, { path, lineCount }) {
     return { permission: "allow", state: next };
   }
   if (last && last.path === path && last.permission === "deny" && last.event === "preToolUse") {
-    const next = structuredClone(state);
+    const next = cloneJson(state);
     return deny(next, last.message || MESSAGES.fullReread, {
       event: "beforeReadFile",
       tool: "Read",
@@ -243,7 +248,7 @@ export function decideBeforeReadFile(state, config, { path, lineCount }) {
 }
 
 export function markBundleCalled(state) {
-  const next = structuredClone(state);
+  const next = cloneJson(state);
   next.bundleCalled = true;
   logDecision(next, {
     permission: "allow",
@@ -255,7 +260,7 @@ export function markBundleCalled(state) {
 }
 
 export function rememberDenial(state, path, message) {
-  const next = structuredClone(state);
+  const next = cloneJson(state);
   next.lastRead = { path, sliced: false, permission: "deny", event: "preToolUse", message };
   return next;
 }

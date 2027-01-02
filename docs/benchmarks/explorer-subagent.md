@@ -107,7 +107,7 @@ Nom du bras : **C+**. Le script accepte aussi `CPLUS` si le shell mange le `+`.
 
 Le bras C+H reprend C+ (même prompt, même suffixe) et active le garde de lecture. Les consignes de prompt du run C+ `f2bfd6b8` n’ont pas été suivies : 112 Read parent, tous en fichier entier, 0 lecture découpée, certains fichiers relus 13 à 14 fois ; l’explorer a fait 64 Read/Grep après le bundle au lieu de 5, et un second explorer a été lancé parce que le contrat était incomplet.
 
-Le hook `scripts/benchmark-read-guard.mjs` est enregistré sur `preToolUse`, `beforeReadFile`, `subagentStart` et `postToolUse`. L’état est local, par conversation, dans `.context-kit/guard/<conversation_id>.json` (gitignoré). Les seuils sont dans `.context-kit/read-guard.json` :
+Le hook `scripts/benchmark-read-guard.mjs` doit tourner sur le Node que Cursor lance, y compris Node 16. Il est enregistré sur `preToolUse`, `beforeReadFile`, `subagentStart` et `postToolUse`. En cas d’exception, il laisse passer l’appel et ajoute l’erreur dans `.context-kit/guard/errors.log`. `node scripts/benchmark-arm.mjs status` affiche la dernière erreur et si un état par conversation existe. L’état est local, par conversation, dans `.context-kit/guard/<conversation_id>.json` (gitignoré). Les seuils sont dans `.context-kit/read-guard.json` :
 
 - agent principal : refuse une relecture entière d’un fichier déjà lu ; autorise une tranche si `offset` ou `limit` est fourni ; refuse toute lecture du même fichier au-delà de 3 ; refuse la lecture entière d’un fichier de plus de 300 lignes, avec un message demandant `offset`/`limit` d’après les plages de l’explorer ;
 - explorer : après `build_context_bundle`, au plus 5 Read/Grep, puis refus `return your summary now` ;

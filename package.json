@@ -18,6 +18,7 @@
     "test": "npm run test --workspaces --if-present && npm run test:rolling-edge",
     "test:version": "node --test scripts/next-version.test.mjs",
     "test:read-guard": "node --test scripts/benchmark-read-guard.test.mjs",
+    "test:read-guard:compat": "node scripts/benchmark-read-guard-compat.mjs",
     "test:rolling-edge": "bash deploy/rolling-edge.spec.sh",
     "test:e2e": "npm run e2e -w @planwise/frontend",
     "build": "npm run build --workspaces --if-present",
