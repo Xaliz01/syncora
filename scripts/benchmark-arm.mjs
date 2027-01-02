@@ -2,12 +2,13 @@
 /**
  * Switch local Cursor config between benchmark arms.
  *
- *   node scripts/benchmark-arm.mjs A|B|C|C+|CPLUS|D|status
+ *   node scripts/benchmark-arm.mjs A|B|C|C+|CPLUS|C+H|CPLUSH|D|status
  *
  * A — baseline, no context-kit MCP, no explorer
  * B — context-kit MCP visible to the main agent
  * C — context-kit MCP + explorer subagent; parent MCP calls denied when the hook can tell
  * C+ — enriched bundle + one explorer; main agent codes alone; optional tests-only writer
+ * C+H — arm C+ plus the read-guard hook
  * D — arm C + writer subagent + orchestrator rule
  *
  * Writes gitignored files only: .cursor/mcp.json, .cursor/hooks.json,
@@ -34,7 +35,8 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const rawArm = process.argv[2] || "status";
-const arm = rawArm.toUpperCase() === "CPLUS" ? "C+" : rawArm.toUpperCase();
+const armKey = rawArm.toUpperCase();
+const arm = armKey === "CPLUS" ? "C+" : armKey === "CPLUSH" ? "C+H" : armKey;
 const explorerSrc = join(root, ".cursor/agents/explorer.md");
 const writerSrc = join(root, ".cursor/agents/writer.md");
 const explorerDisabledDir = join(root, ".cursor/benchmark-disabled");
@@ -153,36 +155,68 @@ function clearMcp() {
   if (existsSync(mcpPath)) rmSync(mcpPath);
 }
 
-function writeScopeHooks() {
-  mkdirSync(dirname(hooksPath), { recursive: true });
-  const command = "node scripts/benchmark-mcp-scope.mjs";
-  writeFileSync(
-    hooksPath,
-    JSON.stringify(
-      {
-        version: 1,
-        hooks: {
-          subagentStart: [{ command }],
-          beforeMCPExecution: [{ command, failClosed: false }],
-        },
-      },
-      null,
-      2,
-    ) + "\n",
-  );
-}
+const SCOPE_HOOK = "benchmark-mcp-scope.mjs";
+const GUARD_HOOK = "benchmark-read-guard.mjs";
 
-function clearHooks() {
-  if (!existsSync(hooksPath)) return;
+function readHooksDoc() {
+  if (!existsSync(hooksPath)) return { version: 1, hooks: {} };
   try {
     const current = JSON.parse(readFileSync(hooksPath, "utf8"));
-    const text = JSON.stringify(current);
-    if (text.includes("benchmark-mcp-scope.mjs")) {
-      rmSync(hooksPath);
-    }
+    if (!current || typeof current !== "object") return { version: 1, hooks: {} };
+    if (!current.hooks || typeof current.hooks !== "object") current.hooks = {};
+    current.version = current.version || 1;
+    return current;
   } catch {
-    rmSync(hooksPath);
+    return { version: 1, hooks: {} };
   }
+}
+
+function stripHook(doc, needle) {
+  for (const event of Object.keys(doc.hooks)) {
+    const list = Array.isArray(doc.hooks[event]) ? doc.hooks[event] : [];
+    doc.hooks[event] = list.filter((entry) => !String(entry?.command || "").includes(needle));
+    if (doc.hooks[event].length === 0) delete doc.hooks[event];
+  }
+}
+
+function addHook(doc, event, entry) {
+  if (!Array.isArray(doc.hooks[event])) doc.hooks[event] = [];
+  if (!doc.hooks[event].some((item) => item?.command === entry.command)) {
+    doc.hooks[event].push(entry);
+  }
+}
+
+function saveHooksDoc(doc) {
+  const events = Object.keys(doc.hooks || {});
+  if (events.length === 0) {
+    if (existsSync(hooksPath)) rmSync(hooksPath);
+    return;
+  }
+  mkdirSync(dirname(hooksPath), { recursive: true });
+  writeFileSync(hooksPath, JSON.stringify(doc, null, 2) + "\n");
+}
+
+function setBenchmarkHooks({ scope, guard }) {
+  const doc = readHooksDoc();
+  stripHook(doc, SCOPE_HOOK);
+  stripHook(doc, GUARD_HOOK);
+  if (scope) {
+    const command = "node scripts/benchmark-mcp-scope.mjs";
+    addHook(doc, "subagentStart", { command });
+    addHook(doc, "beforeMCPExecution", { command, failClosed: false });
+  }
+  if (guard) {
+    const command = "node scripts/benchmark-read-guard.mjs";
+    addHook(doc, "subagentStart", { command });
+    addHook(doc, "preToolUse", { command, failClosed: false });
+    addHook(doc, "beforeReadFile", { command, matcher: "Read", failClosed: false });
+    addHook(doc, "postToolUse", { command, failClosed: false });
+  }
+  saveHooksDoc(doc);
+}
+
+function hooksInclude(needle) {
+  return existsSync(hooksPath) && readFileSync(hooksPath, "utf8").includes(needle);
 }
 
 function installArmDRule() {
@@ -215,22 +249,24 @@ function status() {
   const projectMcpOn = projectLevelContextKit();
   const userMcpOn = userLevelContextKit();
   const mcpOn = mcpAvailable();
-  const hooksOn =
-    existsSync(hooksPath) && readFileSync(hooksPath, "utf8").includes("benchmark-mcp-scope.mjs");
+  const hooksOn = hooksInclude(SCOPE_HOOK);
+  const guardOn = hooksInclude(GUARD_HOOK);
   const ruleOn = existsSync(armDRule);
   const quietOn = existsSync(quietRule);
   let guess = "unknown";
-  if (!mcpOn && !explorerOn && !writerOn && !hooksOn && !ruleOn) guess = "A";
-  else if (mcpOn && !explorerOn && !writerOn && !hooksOn && !ruleOn) guess = "B";
-  else if (mcpOn && explorerOn && !writerOn && hooksOn && !ruleOn) guess = "C";
-  else if (mcpOn && explorerOn && writerOn && hooksOn && !ruleOn) guess = "C+";
-  else if (mcpOn && explorerOn && writerOn && hooksOn && ruleOn) guess = "D";
+  if (!mcpOn && !explorerOn && !writerOn && !hooksOn && !guardOn && !ruleOn) guess = "A";
+  else if (mcpOn && !explorerOn && !writerOn && !hooksOn && !guardOn && !ruleOn) guess = "B";
+  else if (mcpOn && explorerOn && !writerOn && hooksOn && !guardOn && !ruleOn) guess = "C";
+  else if (mcpOn && explorerOn && writerOn && hooksOn && !guardOn && !ruleOn) guess = "C+";
+  else if (mcpOn && explorerOn && writerOn && hooksOn && guardOn && !ruleOn) guess = "C+H";
+  else if (mcpOn && explorerOn && writerOn && hooksOn && !guardOn && ruleOn) guess = "D";
   console.log(`arm guess: ${guess}`);
   console.log(`mcp.json: ${projectMcpOn ? "present" : "absent"}`);
   console.log(`user-level context-kit: ${userMcpOn ? "present" : "absent"}`);
   console.log(`explorer.md: ${explorerOn ? "present" : "absent"}`);
   console.log(`writer.md: ${writerOn ? "present" : "absent"}`);
   console.log(`scope hooks: ${hooksOn ? "present" : "absent"}`);
+  console.log(`read guard: ${guardOn ? "active" : "inactive"}`);
   console.log(`arm D rule: ${ruleOn ? "present" : "absent"}`);
   console.log(`quiet-verification rule: ${quietOn ? "present" : "absent"}`);
   if (userMcpOn && projectMcpOn) {
@@ -245,8 +281,8 @@ if (arm === "STATUS") {
   process.exit(0);
 }
 
-if (!["A", "B", "C", "C+", "D"].includes(arm)) {
-  console.error("Usage: node scripts/benchmark-arm.mjs A|B|C|C+|CPLUS|D|status");
+if (!["A", "B", "C", "C+", "C+H", "D"].includes(arm)) {
+  console.error("Usage: node scripts/benchmark-arm.mjs A|B|C|C+|CPLUS|C+H|CPLUSH|D|status");
   process.exit(1);
 }
 
@@ -254,7 +290,7 @@ ensureQuietRule();
 
 if (arm === "A") {
   clearMcp();
-  clearHooks();
+  setBenchmarkHooks({ scope: false, guard: false });
   clearArmDRule();
   hideExplorer();
   hideWriter();
@@ -266,28 +302,35 @@ if (arm === "A") {
 } else if (arm === "B") {
   ensureKit();
   writeMcp();
-  clearHooks();
+  setBenchmarkHooks({ scope: false, guard: false });
   clearArmDRule();
   hideExplorer();
   hideWriter();
 } else if (arm === "C") {
   ensureKit();
   writeMcp();
-  writeScopeHooks();
+  setBenchmarkHooks({ scope: true, guard: false });
   clearArmDRule();
   showExplorer();
   hideWriter();
 } else if (arm === "C+") {
   ensureKit();
   writeMcp();
-  writeScopeHooks();
+  setBenchmarkHooks({ scope: true, guard: false });
+  clearArmDRule();
+  showExplorer();
+  showWriter();
+} else if (arm === "C+H") {
+  ensureKit();
+  writeMcp();
+  setBenchmarkHooks({ scope: true, guard: true });
   clearArmDRule();
   showExplorer();
   showWriter();
 } else {
   ensureKit();
   writeMcp();
-  writeScopeHooks();
+  setBenchmarkHooks({ scope: true, guard: false });
   showExplorer();
   showWriter();
   installArmDRule();

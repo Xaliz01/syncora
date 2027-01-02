@@ -35,6 +35,8 @@ jobs:
         run: npm run lint
       - name: Version SemVer
         run: npm run test:version
+      - name: Read guard
+        run: npm run test:read-guard
       - name: Rolling edge (slot api + frontend)
         run: npm run test:rolling-edge
 

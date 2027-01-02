@@ -1,6 +1,6 @@
 # Benchmark : bundle MCP via sous-agent explorer
 
-Protocole pour rejouer le scénario **Case Stock Summary** et comparer les bras A, C, C+, et éventuellement D. Le benchmark lui-même se lance dans Cursor, sur la machine de l’opérateur. Ce dépôt ne contient pas les runs.
+Protocole pour rejouer le scénario **Case Stock Summary** et comparer les bras A, C, C+, C+H, et éventuellement D. Le benchmark lui-même se lance dans Cursor, sur la machine de l’opérateur. Ce dépôt ne contient pas les runs.
 
 ## Pourquoi ce test
 
@@ -68,6 +68,10 @@ Lance d'abord le sous-agent `explorer` (`.cursor/agents/explorer.md`), pas `expl
 Lance d'abord le sous-agent `explorer` (`.cursor/agents/explorer.md`), pas `explore`. Un seul explorer : il appelle le bundle enrichi et renvoie fichiers à modifier, signatures verbatim, endpoint modèle, plages de lignes (~40 lignes max). Ensuite tu codes seul. Lis uniquement les plages de lignes nécessaires. Ne relis pas un fichier entier déjà résumé. N’appelle pas toi-même les outils MCP context-kit. Optionnel : un seul writer, uniquement pour les tests. Si le résumé est incomplet, relance explorer une fois ; ne demande pas le bundle brut.
 ```
 
+**Bras C+H**
+
+Même suffixe que le bras C+. Le garde de lecture est appliqué par les hooks Cursor, pas par le prompt.
+
 **Bras D**
 
 ```
@@ -82,11 +86,12 @@ Lance d'abord le sous-agent `explorer` (`.cursor/agents/explorer.md`), pas `expl
 | B    | même modèle                       | visible, l’agent principal peut l’appeler       | aucun                                               |
 | C    | même modèle                       | présent, réservé autant que possible à explorer | `explorer` projet (pas `explore`)                   |
 | C+   | code seul à partir du résumé      | bundle enrichi, réservé à explorer              | un `explorer` ; writer optionnel, tests seulement   |
+| C+H  | comme C+, lectures gardées        | bundle enrichi, réservé à explorer              | comme C+ ; hook de lecture actif                    |
 | D    | orchestre, ne lit pas les sources | présent, réservé autant que possible à explorer | `explorer` + writers ; règle d’orchestration active |
 
 Garder **le même modèle d’agent principal** sur tous les runs. Les runs de décembre utilisaient `grok-4.7` en effort high : reprendre ce choix s’il est encore disponible, et le noter. L’explorer et le writer sont épinglés sur `composer-2.5` (variante standard, moins chère que Fast).
 
-Les hooks de garde context-kit restent **éteints**, pour isoler MCP vs sous-agents. tokenprof sert uniquement à mesurer.
+Les hooks de garde context-kit restent **éteints**, pour isoler MCP vs sous-agents. Le hook de lecture C+H est un levier séparé : il n’est actif que sur le bras C+H. tokenprof sert uniquement à mesurer.
 
 ## Bras C+
 
@@ -97,6 +102,24 @@ Le bras C+ évite le coût fixe des writers (run D : 8 sous-agents, ~2,40 M toke
 3. Optionnel : un seul `writer` pour les tests.
 
 Nom du bras : **C+**. Le script accepte aussi `CPLUS` si le shell mange le `+`.
+
+## Bras C+H
+
+Le bras C+H reprend C+ (même prompt, même suffixe) et active le garde de lecture. Les consignes de prompt du run C+ `f2bfd6b8` n’ont pas été suivies : 112 Read parent, tous en fichier entier, 0 lecture découpée, certains fichiers relus 13 à 14 fois ; l’explorer a fait 64 Read/Grep après le bundle au lieu de 5, et un second explorer a été lancé parce que le contrat était incomplet.
+
+Le hook `scripts/benchmark-read-guard.mjs` est enregistré sur `preToolUse`, `beforeReadFile`, `subagentStart` et `postToolUse`. L’état est local, par conversation, dans `.context-kit/guard/<conversation_id>.json` (gitignoré). Les seuils sont dans `.context-kit/read-guard.json` :
+
+- agent principal : refuse une relecture entière d’un fichier déjà lu ; autorise une tranche si `offset` ou `limit` est fourni ; refuse toute lecture du même fichier au-delà de 3 ; refuse la lecture entière d’un fichier de plus de 300 lignes, avec un message demandant `offset`/`limit` d’après les plages de l’explorer ;
+- explorer : après `build_context_bundle`, au plus 5 Read/Grep, puis refus `return your summary now` ;
+- Write/Edit jamais bloqués ; toute erreur du hook laisse passer l’appel.
+
+`beforeReadFile` reçoit le fichier entier, sans `offset`/`limit`. La décision de tranche est donc prise dans `preToolUse` ; `beforeReadFile` rejoue cette décision pour ne pas bloquer une tranche déjà autorisée.
+
+Incertitude : le garde reconnaît l’explorer si `subagentStart` a enregistré `subagent_id` et si les lectures suivantes portent ce même id dans `conversation_id`. Si Cursor envoie l’id parent, les règles de l’agent principal s’appliquent à l’explorer. Le noter au premier run C+H.
+
+Le contrat explorer liste désormais chaque fichier à créer ou modifier (types shared, port, service, controller, module, tests), avec plages de lignes et signatures exactes, et termine par `missing: none` ou la liste des trous.
+
+Nom du bras : **C+H**. Le script accepte aussi `CPLUSH`.
 
 ## Constante : quiet verification
 
@@ -154,6 +177,8 @@ node scripts/benchmark-arm.mjs B
 node scripts/benchmark-arm.mjs C
 node scripts/benchmark-arm.mjs 'C+'
 node scripts/benchmark-arm.mjs CPLUS
+node scripts/benchmark-arm.mjs 'C+H'
+node scripts/benchmark-arm.mjs CPLUSH
 node scripts/benchmark-arm.mjs D
 node scripts/benchmark-arm.mjs status
 ```
@@ -161,14 +186,17 @@ node scripts/benchmark-arm.mjs status
 - **A** retire `.cursor/mcp.json`, retire les hooks de scope, cache explorer et writer, retire la règle D. Laisse `quiet-verification.mdc` en place. Avertit si `~/.cursor/mcp.json` enregistre encore context-kit.
 - **B** compile context-kit si besoin, génère la carte, écrit `.cursor/mcp.json` sauf si context-kit est déjà au niveau utilisateur, cache explorer et writer.
 - **C** comme B, remet `explorer.md`, écrit des hooks `subagentStart` + `beforeMCPExecution` (`scripts/benchmark-mcp-scope.mjs`), cache le writer.
-- **C+** comme C, remet aussi `writer.md` (writer tests seulement, optionnel), sans la règle D.
-- **D** comme C, remet aussi `writer.md`, installe `.cursor/rules/benchmark-arm-d.mdc` depuis `docs/benchmarks/arm-d-orchestrator.mdc`.
+- **C+** comme C, remet aussi `writer.md` (writer tests seulement, optionnel), sans la règle D. Le garde de lecture est retiré.
+- **C+H** comme C+, et ajoute le garde de lecture (`preToolUse`, `beforeReadFile`, `subagentStart`, `postToolUse`).
+- **D** comme C, remet aussi `writer.md`, installe `.cursor/rules/benchmark-arm-d.mdc` depuis `docs/benchmarks/arm-d-orchestrator.mdc`. Le garde de lecture est retiré.
 
-La règle `quiet-verification.mdc` reste active sur A, B, C, C+ et D.
+La règle `quiet-verification.mdc` reste active sur A, B, C, C+, C+H et D. `status` indique si le garde de lecture est actif.
+
+Le script **fusionne** `.cursor/hooks.json` : il ajoute ou retire seulement ses propres commandes (`benchmark-mcp-scope.mjs`, `benchmark-read-guard.mjs`) et laisse les autres hooks, y compris ceux de tokenprof.
 
 Recharger Cursor après chaque changement. `.cursor/mcp.json`, `.cursor/hooks.json` et `.cursor/rules/benchmark-arm-d.mdc` sont gitignorés : le bras actif est un état local, pas un commit.
 
-Si tokenprof a été installé en mode Team, ses hooks projet vivent aussi dans `.cursor/hooks.json`. Dans ce cas, préférer le mode Personal (`~/.cursor/hooks.json`) avant ce benchmark, sinon les bras C et D écrasent le fichier projet.
+Si tokenprof a été installé en mode Team, ses hooks projet vivent aussi dans `.cursor/hooks.json`. Le script les conserve. Le mode Personal (`~/.cursor/hooks.json`) reste possible.
 
 ## Déroulé d’un run
 
@@ -187,7 +215,7 @@ npx tokenprof mark <sessionId> --task case-stock-summary --pass
 
 7. Noter l’id de session parent (pas l’id du sous-agent).
 
-Minimum **3 runs par bras** pour A, C et C+ (D optionnel). La variance de décembre (baseline 3,92 M vs 4,95 M) l’impose. Enchaîner A1 C1 C+1 A2 C2 C+2 A3 C3 C+3 plutôt que trois A d’affilée, pour limiter un biais d’échauffement. Ajouter D1 D2 D3 si l’orchestrateur est encore mesuré.
+Minimum **3 runs par bras** pour A, C, C+ et C+H (D optionnel). La variance de décembre (baseline 3,92 M vs 4,95 M) l’impose. Enchaîner A1 C1 C+1 C+H1 … plutôt que trois A d’affilée, pour limiter un biais d’échauffement. Ajouter D1 D2 D3 si l’orchestrateur est encore mesuré.
 
 ## Enregistrer avec tokenprof
 
@@ -254,23 +282,26 @@ Un run moins cher mais faux est un échec. `compare --require-success` ignore le
 
 ## Tableau de résultats
 
-| Bras | Run | Session parent | Modèle principal | Tokens in parent | Cache read | Tokens out | Coût parent | Sous-agents | Coût sous-agent `est.` | Cost with subagent estimate | MCP parent | Qualité (pass/fail) | Notes |
-| ---- | --- | -------------- | ---------------- | ---------------- | ---------- | ---------- | ----------- | ----------- | ---------------------- | --------------------------- | ---------- | ------------------- | ----- |
-| A    | 1   |                |                  |                  |            |            |             | 0           | —                      |                             | 0          |                     |       |
-| A    | 2   |                |                  |                  |            |            |             | 0           | —                      |                             | 0          |                     |       |
-| A    | 3   |                |                  |                  |            |            |             | 0           | —                      |                             | 0          |                     |       |
-| B    | 1   |                |                  |                  |            |            |             | 0           | —                      |                             |            |                     |       |
-| B    | 2   |                |                  |                  |            |            |             | 0           | —                      |                             |            |                     |       |
-| B    | 3   |                |                  |                  |            |            |             | 0           | —                      |                             |            |                     |       |
-| C    | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
-| C    | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
-| C    | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
-| C+   | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
-| C+   | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
-| C+   | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
-| D    | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
-| D    | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
-| D    | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |       |
+| Bras | Run | Session parent | Modèle principal | Tokens in parent | Cache read | Tokens out | Coût parent | Sous-agents | Coût sous-agent `est.` | Cost with subagent estimate | MCP parent | Qualité (pass/fail) | Notes                                                      |
+| ---- | --- | -------------- | ---------------- | ---------------- | ---------- | ---------- | ----------- | ----------- | ---------------------- | --------------------------- | ---------- | ------------------- | ---------------------------------------------------------- |
+| A    | 1   |                |                  |                  |            |            |             | 0           | —                      |                             | 0          |                     |                                                            |
+| A    | 2   |                |                  |                  |            |            |             | 0           | —                      |                             | 0          |                     |                                                            |
+| A    | 3   |                |                  |                  |            |            |             | 0           | —                      |                             | 0          |                     |                                                            |
+| B    | 1   |                |                  |                  |            |            |             | 0           | —                      |                             |            |                     |                                                            |
+| B    | 2   |                |                  |                  |            |            |             | 0           | —                      |                             |            |                     |                                                            |
+| B    | 3   |                |                  |                  |            |            |             | 0           | —                      |                             |            |                     |                                                            |
+| C    | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
+| C    | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
+| C    | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
+| C+   | 1   | 81046012       |                  | 1,63 M           |            |            | $1.0476     |             |                        |                             |            |                     | sans suffixe ; 3m10s ; mesure parent                       |
+| C+   | 2   | f2bfd6b8       |                  | 1,42 M           |            |            | $0.9877     |             |                        |                             |            |                     | suffixe C+ ; 4m00s ; 0 lecture découpée ; 112 Read entiers |
+| C+   | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
+| C+H  | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
+| C+H  | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
+| C+H  | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
+| D    | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
+| D    | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
+| D    | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
 
 Médiane par bras (runs pass uniquement) :
 
@@ -280,9 +311,10 @@ Médiane par bras (runs pass uniquement) :
 | B    |                                             |                                     |                     |               |
 | C    |                                             |                                     |                     |               |
 | C+   |                                             |                                     |                     |               |
+| C+H  |                                             |                                     |                     |               |
 | D    |                                             |                                     |                     |               |
 
-Comparer A, C et C+ (D optionnel) sur les tokens réels par modèle après `tokenprof usage import`. Les totaux parent seuls excluent les sous-agents. Ne pas classer avec `tokenprof inspect` ≤ 2.1.5 (double comptage). Pour D, reporter aussi le nombre de sous-agents et les lectures dupliquées.
+Les deux runs C+ du 2 janvier sont mesurés au coût et aux tokens d’entrée **parent** (`tokenprof` 2.2.0, `usage import`). Ils ne remplacent pas les 3 runs du protocole. Comparer ensuite A, C, C+ et C+H (D optionnel) sur les tokens réels par modèle après `tokenprof usage import`. Les totaux parent seuls excluent les sous-agents. Ne pas classer avec `tokenprof inspect` ≤ 2.1.5 (double comptage). Pour D, reporter aussi le nombre de sous-agents et les lectures dupliquées.
 
 ## Portée MCP des sous-agents Cursor (incertain)
 
@@ -314,6 +346,6 @@ Si C ou C+ paraissent prometteurs, un bras E pourra reprendre D et réactiver le
 
 ## Hors scope
 
-- Relancer les hooks de garde context-kit (résultat 2,59 M) dans les bras A–D et C+.
+- Relancer les hooks de garde context-kit (résultat 2,59 M) dans les bras A–D, C+ et C+H.
 - Publier `@planwise/context-kit` sur npm.
 - Modifier `planwise.mdc`.

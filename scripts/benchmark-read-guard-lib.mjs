@@ -1,0 +1,261 @@
+/**
+ * Pure read-guard decisions for benchmark arm C+H.
+ * Cursor hook I/O lives in scripts/benchmark-read-guard.mjs.
+ */
+
+export const DEFAULT_CONFIG = {
+  enabled: true,
+  maxReadsPerFile: 3,
+  fullReadMaxLines: 300,
+  explorerMaxReadGrepAfterBundle: 5,
+};
+
+export const MESSAGES = {
+  fullReread: "Already read this file. Re-read with offset and limit for the lines you need.",
+  maxReads: "This file was already read 3 times. Use the explorer line ranges.",
+  largeFull:
+    "File is too long for a full read. Pass offset and limit from the explorer line ranges.",
+  explorerDone: "return your summary now",
+};
+
+export function mergeConfig(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  return {
+    enabled: src.enabled !== false,
+    maxReadsPerFile: positiveInt(src.maxReadsPerFile, DEFAULT_CONFIG.maxReadsPerFile),
+    fullReadMaxLines: positiveInt(src.fullReadMaxLines, DEFAULT_CONFIG.fullReadMaxLines),
+    explorerMaxReadGrepAfterBundle: positiveInt(
+      src.explorerMaxReadGrepAfterBundle,
+      DEFAULT_CONFIG.explorerMaxReadGrepAfterBundle,
+    ),
+  };
+}
+
+function positiveInt(value, fallback) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+export function emptyState(conversationId) {
+  return {
+    conversationId,
+    role: "parent",
+    bundleCalled: false,
+    explorerReadGrep: 0,
+    files: {},
+    lastRead: null,
+    decisions: [],
+  };
+}
+
+export function emptyIndex() {
+  return { explorers: [], writers: [], parents: [] };
+}
+
+export function isSlice(input) {
+  if (!input || typeof input !== "object") return false;
+  return input.offset != null || input.limit != null;
+}
+
+export function toolPath(input) {
+  if (!input || typeof input !== "object") return "";
+  return String(input.path || input.file_path || input.target_file || input.filePath || "");
+}
+
+export function normalizeToolName(name) {
+  return String(name || "")
+    .replace(/^MCP:/i, "")
+    .trim();
+}
+
+export function isReadTool(name) {
+  const n = normalizeToolName(name).toLowerCase();
+  return n === "read" || n === "read_file" || n === "readfile";
+}
+
+export function isGrepTool(name) {
+  const n = normalizeToolName(name).toLowerCase();
+  return n === "grep" || n === "grep_search";
+}
+
+export function isBundleTool(name) {
+  return normalizeToolName(name).toLowerCase().includes("build_context_bundle");
+}
+
+export function isWriteTool(name) {
+  const n = normalizeToolName(name).toLowerCase();
+  return (
+    n === "write" ||
+    n === "edit" ||
+    n === "streplace" ||
+    n === "strreplace" ||
+    n === "delete" ||
+    n === "applypatch" ||
+    n === "editnotebook"
+  );
+}
+
+export function countLines(text) {
+  if (!text) return 0;
+  const parts = String(text).split("\n");
+  return parts[parts.length - 1] === "" ? parts.length - 1 : parts.length;
+}
+
+function fileRecord(state, path) {
+  if (!state.files[path]) state.files[path] = { reads: 0, fullReads: 0 };
+  return state.files[path];
+}
+
+function logDecision(state, decision) {
+  state.decisions.push({
+    at: new Date().toISOString(),
+    ...decision,
+  });
+  if (state.decisions.length > 500) state.decisions = state.decisions.slice(-500);
+}
+
+function deny(state, message, meta) {
+  logDecision(state, { permission: "deny", message, ...meta });
+  return { permission: "deny", message, state };
+}
+
+function allow(state, meta) {
+  logDecision(state, { permission: "allow", ...meta });
+  return { permission: "allow", state };
+}
+
+/**
+ * Decide a Read. `lineCount` is required for a full read of an existing file.
+ * Does not mutate the caller's state object; returns the next state.
+ */
+export function decideRead(state, config, { path, sliced, lineCount, event }) {
+  const next = structuredClone(state);
+  const cfg = mergeConfig(config);
+  const meta = { event, tool: "Read", path, sliced: Boolean(sliced) };
+
+  if (!cfg.enabled) return allow(next, meta);
+  if (!path) return allow(next, { ...meta, reason: "no-path" });
+
+  if (next.role === "explorer") {
+    return decideExplorerAccess(next, cfg, { ...meta, tool: "Read" });
+  }
+
+  const rec = fileRecord(next, path);
+  if (rec.reads >= cfg.maxReadsPerFile) {
+    return deny(next, MESSAGES.maxReads.replace("3", String(cfg.maxReadsPerFile)), {
+      ...meta,
+      reason: "max-reads",
+    });
+  }
+
+  if (!sliced && rec.fullReads >= 1) {
+    return deny(next, MESSAGES.fullReread, { ...meta, reason: "full-reread" });
+  }
+
+  if (!sliced && lineCount > cfg.fullReadMaxLines) {
+    return deny(next, `${MESSAGES.largeFull} (${lineCount} lines, max ${cfg.fullReadMaxLines}).`, {
+      ...meta,
+      reason: "large-full",
+      lineCount,
+    });
+  }
+
+  rec.reads += 1;
+  if (!sliced) rec.fullReads += 1;
+  next.lastRead = { path, sliced: Boolean(sliced), permission: "allow", event };
+  return allow(next, { ...meta, reason: "ok", reads: rec.reads });
+}
+
+export function decideGrep(state, config, { event }) {
+  const next = structuredClone(state);
+  const cfg = mergeConfig(config);
+  const meta = { event, tool: "Grep" };
+  if (!cfg.enabled) return allow(next, meta);
+  if (next.role !== "explorer") return allow(next, meta);
+  return decideExplorerAccess(next, cfg, meta);
+}
+
+function decideExplorerAccess(state, cfg, meta) {
+  if (!state.bundleCalled) {
+    if (meta.tool === "Read" && meta.path) {
+      const rec = fileRecord(state, meta.path);
+      rec.reads += 1;
+      if (!meta.sliced) rec.fullReads += 1;
+    }
+    return allow(state, { ...meta, reason: "explorer-before-bundle" });
+  }
+  if (state.explorerReadGrep >= cfg.explorerMaxReadGrepAfterBundle) {
+    return deny(state, MESSAGES.explorerDone, { ...meta, reason: "explorer-cap" });
+  }
+  state.explorerReadGrep += 1;
+  if (meta.tool === "Read" && meta.path) {
+    const rec = fileRecord(state, meta.path);
+    rec.reads += 1;
+    if (!meta.sliced) rec.fullReads += 1;
+    state.lastRead = {
+      path: meta.path,
+      sliced: Boolean(meta.sliced),
+      permission: "allow",
+      event: meta.event,
+    };
+  }
+  return allow(state, {
+    ...meta,
+    reason: "explorer-ok",
+    explorerReadGrep: state.explorerReadGrep,
+  });
+}
+
+/**
+ * beforeReadFile has no offset/limit. If preToolUse already allowed this path,
+ * replay that allow so a permitted slice is not blocked. Otherwise treat as a
+ * full read and do not increment again when preToolUse already counted it.
+ */
+export function decideBeforeReadFile(state, config, { path, lineCount }) {
+  const last = state.lastRead;
+  if (last && last.path === path && last.permission === "allow" && last.event === "preToolUse") {
+    const next = structuredClone(state);
+    logDecision(next, {
+      permission: "allow",
+      event: "beforeReadFile",
+      tool: "Read",
+      path,
+      reason: "replay-preToolUse",
+    });
+    next.lastRead = { ...last, event: "beforeReadFile" };
+    return { permission: "allow", state: next };
+  }
+  if (last && last.path === path && last.permission === "deny" && last.event === "preToolUse") {
+    const next = structuredClone(state);
+    return deny(next, last.message || MESSAGES.fullReread, {
+      event: "beforeReadFile",
+      tool: "Read",
+      path,
+      reason: "replay-deny",
+    });
+  }
+  return decideRead(state, config, {
+    path,
+    sliced: false,
+    lineCount,
+    event: "beforeReadFile",
+  });
+}
+
+export function markBundleCalled(state) {
+  const next = structuredClone(state);
+  next.bundleCalled = true;
+  logDecision(next, {
+    permission: "allow",
+    event: "postToolUse",
+    tool: "build_context_bundle",
+    reason: "bundle-called",
+  });
+  return next;
+}
+
+export function rememberDenial(state, path, message) {
+  const next = structuredClone(state);
+  next.lastRead = { path, sliced: false, permission: "deny", event: "preToolUse", message };
+  return next;
+}
