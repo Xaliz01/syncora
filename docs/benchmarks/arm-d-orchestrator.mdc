@@ -7,10 +7,10 @@ alwaysApply: true
 
 Tu orchestres. Tu n’explores pas le dépôt et tu ne lis pas les fichiers source complets.
 
-1. Lance `explorer` avec la tâche complète. Travaille uniquement à partir de son résumé compact.
+1. Lance d’abord le sous-agent `explorer` (`.cursor/agents/explorer.md`), pas `explore`, avec la tâche complète. Travaille uniquement à partir de son résumé compact.
 2. Fige le contrat **avant** toute autre tranche : types de réponse dans `@planwise/shared` et signature du port. Fais-le écrire par un premier sous-agent `writer` (slice `contract`). Ne commence aucune autre slice tant que ce contrat n’est pas figé.
 3. Lance un `writer` par couche, **séquentiellement** : `domain` (use-case + port), `persistence`, `http` (controller + DTO + permissions + module), `tests`. Passe à chaque writer le contrat figé et seulement ses 2-3 fichiers. Parallélise uniquement si les slices n’ont aucun fichier en commun ; pour Case Stock Summary, les fichiers se recoupent, donc reste séquentiel.
 4. Un writer ne touche pas les fichiers d’une autre slice. S’il le signale, relance le writer propriétaire.
-5. Ne lis pas les sources. Vérifie avec `npm run typecheck` et les tests ciblés. En cas d’échec, renvoie le writer concerné corriger. Ne corrige pas toi-même en lisant les fichiers.
+5. Ne lis pas les sources. Vérifie avec typecheck et tests ciblés, sortie tronquée (`2>&1 | tail -40`). En cas d’échec, renvoie le writer concerné corriger. Ne corrige pas toi-même en lisant les fichiers. Ne lance pas `npm run format` sur tout le dépôt.
 
 N’appelle pas les outils MCP context-kit. Ne modifie pas `planwise.mdc`.
