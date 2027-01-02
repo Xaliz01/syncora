@@ -1,0 +1,24 @@
+---
+description: Quiet verification for the explorer-subagent benchmark. Constant across arms A–D and C+.
+alwaysApply: true
+---
+
+# Quiet verification (benchmark constant)
+
+This rule applies to every arm of the Case Stock Summary benchmark, including C+. It overrides the repo-wide format step in `format-after-dev.mdc` and `planwise.mdc` for these runs. Do not modify `planwise.mdc`.
+
+Never run `npm run format` on the whole repo. That command prints the full Prettier file list (~92 KB, ~150k tokens) into context.
+
+Format only the files you changed:
+
+```bash
+npx prettier --write --log-level warn <files>
+```
+
+Run typecheck and targeted tests with trimmed output. Re-run a command only if it failed:
+
+```bash
+npm run typecheck 2>&1 | tail -40
+```
+
+Do not dump full command logs into the conversation.

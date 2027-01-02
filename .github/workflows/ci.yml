@@ -35,6 +35,12 @@ jobs:
         run: npm run lint
       - name: Version SemVer
         run: npm run test:version
+      - name: Read guard
+        run: npm run test:read-guard
+      - name: Read guard on Node 16
+        run: |
+          curl -fsSL https://nodejs.org/dist/v16.20.2/node-v16.20.2-linux-x64.tar.xz | tar -xJ
+          ./node-v16.20.2-linux-x64/bin/node scripts/benchmark-read-guard-compat.mjs
       - name: Rolling edge (slot api + frontend)
         run: npm run test:rolling-edge
 
