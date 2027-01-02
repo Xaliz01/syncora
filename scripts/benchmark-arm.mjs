@@ -2,11 +2,12 @@
 /**
  * Switch local Cursor config between benchmark arms.
  *
- *   node scripts/benchmark-arm.mjs A|B|C|D|status
+ *   node scripts/benchmark-arm.mjs A|B|C|C+|CPLUS|D|status
  *
  * A — baseline, no context-kit MCP, no explorer
  * B — context-kit MCP visible to the main agent
  * C — context-kit MCP + explorer subagent; parent MCP calls denied when the hook can tell
+ * C+ — enriched bundle + one explorer; main agent codes alone; optional tests-only writer
  * D — arm C + writer subagent + orchestrator rule
  *
  * Writes gitignored files only: .cursor/mcp.json, .cursor/hooks.json,
@@ -32,7 +33,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const arm = (process.argv[2] || "status").toUpperCase();
+const rawArm = process.argv[2] || "status";
+const arm = rawArm.toUpperCase() === "CPLUS" ? "C+" : rawArm.toUpperCase();
 const explorerSrc = join(root, ".cursor/agents/explorer.md");
 const writerSrc = join(root, ".cursor/agents/writer.md");
 const explorerDisabledDir = join(root, ".cursor/benchmark-disabled");
@@ -221,6 +223,7 @@ function status() {
   if (!mcpOn && !explorerOn && !writerOn && !hooksOn && !ruleOn) guess = "A";
   else if (mcpOn && !explorerOn && !writerOn && !hooksOn && !ruleOn) guess = "B";
   else if (mcpOn && explorerOn && !writerOn && hooksOn && !ruleOn) guess = "C";
+  else if (mcpOn && explorerOn && writerOn && hooksOn && !ruleOn) guess = "C+";
   else if (mcpOn && explorerOn && writerOn && hooksOn && ruleOn) guess = "D";
   console.log(`arm guess: ${guess}`);
   console.log(`mcp.json: ${projectMcpOn ? "present" : "absent"}`);
@@ -242,8 +245,8 @@ if (arm === "STATUS") {
   process.exit(0);
 }
 
-if (!["A", "B", "C", "D"].includes(arm)) {
-  console.error("Usage: node scripts/benchmark-arm.mjs A|B|C|D|status");
+if (!["A", "B", "C", "C+", "D"].includes(arm)) {
+  console.error("Usage: node scripts/benchmark-arm.mjs A|B|C|C+|CPLUS|D|status");
   process.exit(1);
 }
 
@@ -274,6 +277,13 @@ if (arm === "A") {
   clearArmDRule();
   showExplorer();
   hideWriter();
+} else if (arm === "C+") {
+  ensureKit();
+  writeMcp();
+  writeScopeHooks();
+  clearArmDRule();
+  showExplorer();
+  showWriter();
 } else {
   ensureKit();
   writeMcp();

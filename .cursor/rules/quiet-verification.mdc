@@ -1,11 +1,11 @@
 ---
-description: Quiet verification for the explorer-subagent benchmark. Constant across arms A–D.
+description: Quiet verification for the explorer-subagent benchmark. Constant across arms A–D and C+.
 alwaysApply: true
 ---
 
 # Quiet verification (benchmark constant)
 
-This rule applies to every arm of the Case Stock Summary benchmark. It overrides the repo-wide format step in `format-after-dev.mdc` and `planwise.mdc` for these runs. Do not modify `planwise.mdc`.
+This rule applies to every arm of the Case Stock Summary benchmark, including C+. It overrides the repo-wide format step in `format-after-dev.mdc` and `planwise.mdc` for these runs. Do not modify `planwise.mdc`.
 
 Never run `npm run format` on the whole repo. That command prints the full Prettier file list (~92 KB, ~150k tokens) into context.
 

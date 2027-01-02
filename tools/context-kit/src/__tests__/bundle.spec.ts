@@ -534,10 +534,10 @@ describe("vertical slice", () => {
     const map = JSON.parse(fs.readFileSync(mapPath, "utf-8"));
     const targets = [
       "packages/shared/src/case.ts",
-      "services/api/src/domain/cases/interventions.service.ts",
-      "services/api/src/domain/cases/mappers/intervention.mapper.ts",
-      "services/api/src/domain/cases/ports/interventions.service.port.ts",
-      "services/api/src/persistence/cases/intervention.schema.ts",
+      "backend/src/modules/cases/domain/interventions.service.ts",
+      "backend/src/modules/cases/domain/mappers/intervention.mapper.ts",
+      "backend/src/modules/cases/ports/driving/interventions.service.port.ts",
+      "backend/src/modules/cases/driven/persistence/intervention.schema.ts",
     ];
     const result = buildContextBundle(map, projectRoot, {
       task: "add a field to interventions: schema, mapper, service, port, shared type, frontend api",

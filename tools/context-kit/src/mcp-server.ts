@@ -20,6 +20,13 @@ import {
   ensureDataDir,
   type BundleMarker,
 } from "./project";
+import {
+  BUNDLE_CHAR_CAP,
+  bundleCharLength,
+  collectPersistence,
+  extractSignaturesFromRoot,
+  findAnalogousTemplate,
+} from "./signatures";
 
 const mapCache = new Map<string, { data: any; mtime: number }>();
 
@@ -1524,6 +1531,12 @@ function bundleInstruction(
       "The symbol index lists exported functions, classes, methods, and types with file:line. Use it instead of Grep.",
     );
   }
+  lines.push(
+    "signatures lists exported classes, public methods with params and return types, types/DTOs, and Nest routes with guards or permission decorators, plus line ranges. Read only those slices.",
+  );
+  lines.push(
+    "persistence lists schemas, repositories, ports, and modules for the entities involved. template is an analogous existing endpoint (controller + service + shared types) with line ranges.",
+  );
   if (relatedTestCount > 0) {
     lines.push(
       "relatedTests lists matching spec files by path only. They are outside the file budget; open one when you need it.",
@@ -2190,6 +2203,11 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
       };
       const coreKept = kept.filter((s) => s.score >= CORE_FILE_SCORE).map((s) => s.file);
       bundle.symbols = collectSymbolIndex(root, bundle.files);
+      bundle.signatures = extractSignaturesFromRoot(root, bundle.files);
+      bundle.persistence = collectPersistence(root, map, keywords, bundle.files);
+      const template = findAnalogousTemplate(root, map, keywords);
+      if (template) bundle.template = template;
+      bundle.charCap = BUNDLE_CHAR_CAP;
       bundle.instruction = bundleInstruction(
         args.task,
         bundle.files,
@@ -2257,7 +2275,44 @@ function dispatch(map: any, root: string, tool: string, args: any): any {
         bundle.symbols.pop();
         refreshInstruction();
       }
-      bundle.tokenEstimate = estimateTokens(JSON.stringify(bundle));
+      const overCap = () =>
+        estimateTokens(JSON.stringify(bundle)) > tokenBudget ||
+        bundleCharLength(bundle) > BUNDLE_CHAR_CAP;
+      while (Object.keys(bundle.snippets).length > 0 && overCap()) {
+        const keys = Object.keys(bundle.snippets);
+        delete bundle.snippets[keys[keys.length - 1]];
+        refreshInstruction();
+      }
+      while (bundle.signatures?.length > 8 && overCap()) {
+        bundle.signatures.pop();
+      }
+      while (bundle.persistence?.length > 0 && overCap()) {
+        const last = bundle.persistence[bundle.persistence.length - 1];
+        if (last.signatures?.length > 0) last.signatures.pop();
+        else bundle.persistence.pop();
+      }
+      while (bundle.signatures?.length > 0 && overCap()) {
+        bundle.signatures.pop();
+      }
+      if (bundle.template && overCap()) delete bundle.template;
+      if (bundle.persistence?.length === 0) delete bundle.persistence;
+      if (bundle.signatures?.length === 0) delete bundle.signatures;
+      const refreshSize = () => {
+        bundle.tokenEstimate = estimateTokens(JSON.stringify(bundle));
+        bundle.charLength = bundleCharLength(bundle);
+      };
+      refreshSize();
+      while (bundle.signatures?.length > 0 && bundleCharLength(bundle) > BUNDLE_CHAR_CAP) {
+        bundle.signatures.pop();
+      }
+      while (bundle.persistence?.length > 0 && bundleCharLength(bundle) > BUNDLE_CHAR_CAP) {
+        bundle.persistence.pop();
+      }
+      refreshSize();
+      while (bundleCharLength(bundle) > BUNDLE_CHAR_CAP && bundle.signatures?.length > 0) {
+        bundle.signatures.pop();
+        refreshSize();
+      }
       if (trimmedCount > 0) bundle.trimmedFiles = trimmedCount;
       return bundle;
     }
