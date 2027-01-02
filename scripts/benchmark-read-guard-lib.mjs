@@ -5,6 +5,7 @@
 
 export const DEFAULT_CONFIG = {
   enabled: true,
+  parentRules: false,
   maxReadsPerFile: 3,
   fullReadMaxLines: 300,
   explorerMaxReadGrepAfterBundle: 5,
@@ -27,6 +28,7 @@ export function mergeConfig(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   return {
     enabled: src.enabled !== false,
+    parentRules: src.parentRules === true,
     maxReadsPerFile: positiveInt(src.maxReadsPerFile, DEFAULT_CONFIG.maxReadsPerFile),
     fullReadMaxLines: positiveInt(src.fullReadMaxLines, DEFAULT_CONFIG.fullReadMaxLines),
     explorerMaxReadGrepAfterBundle: positiveInt(
@@ -54,7 +56,85 @@ export function emptyState(conversationId) {
 }
 
 export function emptyIndex() {
-  return { explorers: [], writers: [], parents: [] };
+  return { explorers: [], writers: [], parents: [], typesByToolCall: {} };
+}
+
+function idVariants(value) {
+  const raw = String(value || "");
+  if (!raw) return [];
+  const parts = raw
+    .split(/\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.includes(raw) ? parts : [raw, ...parts];
+}
+
+function listHas(list, value) {
+  if (!Array.isArray(list) || !value) return false;
+  return idVariants(value).some((id) => list.includes(id));
+}
+
+function typeLooksLike(type, needle) {
+  const text = String(type || "").toLowerCase();
+  return text === needle || text.endsWith(`/${needle}`) || text.includes(needle);
+}
+
+export function rememberSubagent(index, payload) {
+  const next = cloneJson(index && typeof index === "object" ? index : emptyIndex());
+  next.explorers = Array.isArray(next.explorers) ? next.explorers : [];
+  next.writers = Array.isArray(next.writers) ? next.writers : [];
+  next.parents = Array.isArray(next.parents) ? next.parents : [];
+  next.typesByToolCall =
+    next.typesByToolCall && typeof next.typesByToolCall === "object" ? next.typesByToolCall : {};
+  const type = String(payload.subagent_type || payload.agent_type || "");
+  const role = typeLooksLike(type, "explorer")
+    ? "explorer"
+    : typeLooksLike(type, "writer")
+      ? "writer"
+      : "";
+  const ids = [
+    ...idVariants(payload.subagent_id),
+    ...idVariants(payload.conversation_id),
+    ...idVariants(payload.tool_call_id),
+    ...idVariants(payload.parent_tool_call_id),
+  ];
+  if (payload.parent_conversation_id && !next.parents.includes(payload.parent_conversation_id)) {
+    next.parents.push(payload.parent_conversation_id);
+  }
+  if (role === "explorer" || role === "writer") {
+    const bucket = role === "explorer" ? next.explorers : next.writers;
+    for (const id of ids) {
+      if (id && !bucket.includes(id)) bucket.push(id);
+      if (id) next.typesByToolCall[id] = role;
+    }
+  }
+  return next;
+}
+
+export function resolveRole(payload, index) {
+  const idx = index && typeof index === "object" ? index : emptyIndex();
+  const type = String(payload.subagent_type || payload.agent_type || payload.agentType || "");
+  if (typeLooksLike(type, "explorer")) return "explorer";
+  if (typeLooksLike(type, "writer")) return "writer";
+  const conversationId = payload.conversation_id || "";
+  const toolCallId = payload.parent_tool_call_id || payload.tool_call_id || "";
+  if (listHas(idx.explorers, conversationId) || listHas(idx.explorers, toolCallId))
+    return "explorer";
+  if (listHas(idx.writers, conversationId) || listHas(idx.writers, toolCallId)) return "writer";
+  const mapped = idx.typesByToolCall && toolCallId ? idx.typesByToolCall[toolCallId] : "";
+  if (mapped === "explorer" || mapped === "writer") return mapped;
+  const parentId = payload.parent_conversation_id || "";
+  if (parentId && conversationId && parentId !== conversationId) return "subagent";
+  return "parent";
+}
+
+export function bindConversation(index, payload, role) {
+  if (role !== "explorer" && role !== "writer") return index;
+  return rememberSubagent(index, {
+    ...payload,
+    subagent_type: role,
+    subagent_id: payload.conversation_id,
+  });
 }
 
 export function isSlice(input) {
@@ -84,7 +164,17 @@ export function isGrepTool(name) {
 }
 
 export function isBundleTool(name) {
-  return normalizeToolName(name).toLowerCase().includes("build_context_bundle");
+  const n = normalizeToolName(name).toLowerCase();
+  return n.includes("build_context_bundle") || n.includes("build-context-bundle");
+}
+
+export function payloadIsBundle(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  if (isBundleTool(payload.tool_name)) return true;
+  const input = payload.tool_input;
+  if (typeof input === "string" && input.toLowerCase().includes("build_context_bundle"))
+    return true;
+  return false;
 }
 
 export function isWriteTool(name) {
@@ -143,6 +233,11 @@ export function decideRead(state, config, { path, sliced, lineCount, event }) {
 
   if (next.role === "explorer") {
     return decideExplorerAccess(next, cfg, { ...meta, tool: "Read" });
+  }
+
+  if (!cfg.parentRules || next.role !== "parent") {
+    next.lastRead = { path, sliced: Boolean(sliced), permission: "allow", event };
+    return allow(next, { ...meta, reason: "parent-rules-off" });
   }
 
   const rec = fileRecord(next, path);

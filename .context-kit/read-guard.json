@@ -1,5 +1,6 @@
 {
   "enabled": true,
+  "parentRules": false,
   "maxReadsPerFile": 3,
   "fullReadMaxLines": 300,
   "explorerMaxReadGrepAfterBundle": 5

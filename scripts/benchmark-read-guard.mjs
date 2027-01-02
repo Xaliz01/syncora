@@ -10,6 +10,7 @@ import {
   decideBeforeReadFile,
   decideGrep,
   decideRead,
+  bindConversation,
   emptyIndex,
   emptyState,
   isBundleTool,
@@ -19,7 +20,10 @@ import {
   isWriteTool,
   markBundleCalled,
   mergeConfig,
+  payloadIsBundle,
   rememberDenial,
+  rememberSubagent,
+  resolveRole,
   toolPath,
 } from "./benchmark-read-guard-lib.mjs";
 
@@ -109,16 +113,6 @@ function lineCountFor(filePath, content) {
   }
 }
 
-function roleFor(conversationId, index) {
-  if (conversationId && index.explorers.includes(conversationId)) return "explorer";
-  if (conversationId && index.writers.includes(conversationId)) return "writer";
-  return "parent";
-}
-
-function pushUnique(list, value) {
-  if (value && !list.includes(value)) list.push(value);
-}
-
 async function main() {
   const raw = await readStdin();
   let payload = {};
@@ -136,29 +130,40 @@ async function main() {
   }
 
   const event = payload.hook_event_name;
-  const index = { ...emptyIndex(), ...loadJson(indexPath, emptyIndex()) };
-  index.explorers = Array.isArray(index.explorers) ? index.explorers : [];
-  index.writers = Array.isArray(index.writers) ? index.writers : [];
-  index.parents = Array.isArray(index.parents) ? index.parents : [];
+  let index = rememberSubagent(emptyIndex(), {});
+  const loadedIndex = loadJson(indexPath, emptyIndex());
+  index = rememberSubagent(
+    {
+      explorers: Array.isArray(loadedIndex.explorers) ? loadedIndex.explorers : [],
+      writers: Array.isArray(loadedIndex.writers) ? loadedIndex.writers : [],
+      parents: Array.isArray(loadedIndex.parents) ? loadedIndex.parents : [],
+      typesByToolCall:
+        loadedIndex.typesByToolCall && typeof loadedIndex.typesByToolCall === "object"
+          ? loadedIndex.typesByToolCall
+          : {},
+    },
+    {},
+  );
 
   if (event === "subagentStart") {
-    const type = String(payload.subagent_type || "");
-    if (payload.parent_conversation_id) pushUnique(index.parents, payload.parent_conversation_id);
-    if (type === "explorer" || type.endsWith("/explorer") || type.includes("explorer")) {
-      pushUnique(index.explorers, payload.subagent_id);
-    } else if (type === "writer" || type.includes("writer")) {
-      pushUnique(index.writers, payload.subagent_id);
-    }
-    saveJson(indexPath, index);
+    saveJson(indexPath, rememberSubagent(index, payload));
     allow();
     return;
   }
 
   const conversationId = payload.conversation_id || payload.parent_conversation_id || "unknown";
+  const role = resolveRole(payload, index);
+  if (role === "explorer" || role === "writer") {
+    index = bindConversation(index, payload, role);
+    saveJson(indexPath, index);
+  }
   const state = loadState(conversationId);
-  state.role = roleFor(conversationId, index);
+  state.role = role;
 
-  if (event === "postToolUse" && isBundleTool(payload.tool_name)) {
+  if (
+    (event === "postToolUse" || event === "afterMCPExecution" || event === "beforeMCPExecution") &&
+    payloadIsBundle(payload)
+  ) {
     saveJson(statePath(conversationId), markBundleCalled(state));
     allow();
     return;

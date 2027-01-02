@@ -86,7 +86,7 @@ Lance d'abord le sous-agent `explorer` (`.cursor/agents/explorer.md`), pas `expl
 | B    | même modèle                       | visible, l’agent principal peut l’appeler       | aucun                                               |
 | C    | même modèle                       | présent, réservé autant que possible à explorer | `explorer` projet (pas `explore`)                   |
 | C+   | code seul à partir du résumé      | bundle enrichi, réservé à explorer              | un `explorer` ; writer optionnel, tests seulement   |
-| C+H  | comme C+, lectures gardées        | bundle enrichi, réservé à explorer              | comme C+ ; hook de lecture actif                    |
+| C+H  | comme C+                          | bundle enrichi, réservé à explorer              | comme C+ ; garde explorer seulement                 |
 | D    | orchestre, ne lit pas les sources | présent, réservé autant que possible à explorer | `explorer` + writers ; règle d’orchestration active |
 
 Garder **le même modèle d’agent principal** sur tous les runs. Les runs de décembre utilisaient `grok-4.7` en effort high : reprendre ce choix s’il est encore disponible, et le noter. L’explorer et le writer sont épinglés sur `composer-2.5` (variante standard, moins chère que Fast).
@@ -107,15 +107,17 @@ Nom du bras : **C+**. Le script accepte aussi `CPLUS` si le shell mange le `+`.
 
 Le bras C+H reprend C+ (même prompt, même suffixe) et active le garde de lecture. Les consignes de prompt du run C+ `f2bfd6b8` n’ont pas été suivies : 112 Read parent, tous en fichier entier, 0 lecture découpée, certains fichiers relus 13 à 14 fois ; l’explorer a fait 64 Read/Grep après le bundle au lieu de 5, et un second explorer a été lancé parce que le contrat était incomplet.
 
-Le hook `scripts/benchmark-read-guard.mjs` doit tourner sur le Node que Cursor lance, y compris Node 16. Il est enregistré sur `preToolUse`, `beforeReadFile`, `subagentStart` et `postToolUse`. En cas d’exception, il laisse passer l’appel et ajoute l’erreur dans `.context-kit/guard/errors.log`. `node scripts/benchmark-arm.mjs status` affiche la dernière erreur et si un état par conversation existe. L’état est local, par conversation, dans `.context-kit/guard/<conversation_id>.json` (gitignoré). Les seuils sont dans `.context-kit/read-guard.json` :
+Le hook `scripts/benchmark-read-guard.mjs` doit tourner sur le Node que Cursor lance, y compris Node 16. Il est enregistré sur `preToolUse`, `beforeReadFile`, `subagentStart`, `postToolUse`, `beforeMCPExecution` et `afterMCPExecution`. En cas d’exception, il laisse passer l’appel et ajoute l’erreur dans `.context-kit/guard/errors.log`. `node scripts/benchmark-arm.mjs status` affiche la dernière erreur et si un état par conversation existe. L’état est local, par conversation, dans `.context-kit/guard/<conversation_id>.json` (gitignoré). Les seuils sont dans `.context-kit/read-guard.json`.
 
-- agent principal : refuse une relecture entière d’un fichier déjà lu ; autorise une tranche si `offset` ou `limit` est fourni ; refuse toute lecture du même fichier au-delà de 3 ; refuse la lecture entière d’un fichier de plus de 300 lignes, avec un message demandant `offset`/`limit` d’après les plages de l’explorer ;
+Par défaut, `parentRules` vaut `false`. Les règles de lecture de l’agent principal restent dans le code, en opt-in seulement : le run `2d809338` a montré qu’elles baissent les Read (138 → 35) sans baisser le coût, parce que l’agent compense par Grep et par des patches `python3` via Shell. Aucune règle ne doit pousser l’agent vers une édition de fichier par le shell.
+
 - explorer : après `build_context_bundle`, au plus 5 Read/Grep, puis refus `return your summary now` ;
+- agent principal, seulement si `parentRules` est `true` : refuse une relecture entière, plafonne à 3 lectures par fichier, refuse la lecture entière au-delà de 300 lignes ;
 - Write/Edit jamais bloqués ; toute erreur du hook laisse passer l’appel.
 
-`beforeReadFile` reçoit le fichier entier, sans `offset`/`limit`. La décision de tranche est donc prise dans `preToolUse` ; `beforeReadFile` rejoue cette décision pour ne pas bloquer une tranche déjà autorisée.
+L’explorer est reconnu si `conversation_id`, `parent_tool_call_id` ou `subagent_type` correspond à l’id enregistré au `subagentStart`. `subagent_id` est l’id d’appel Task du parent, pas le `conversation_id` enfant. Le bundle est détecté sur les noms `MCP:build_context_bundle` et `mcp_context-kit_build_context_bundle`, y compris via les événements MCP.
 
-Incertitude : le garde reconnaît l’explorer si `subagentStart` a enregistré `subagent_id` et si les lectures suivantes portent ce même id dans `conversation_id`. Si Cursor envoie l’id parent, les règles de l’agent principal s’appliquent à l’explorer. Le noter au premier run C+H.
+`beforeReadFile` reçoit le fichier entier, sans `offset`/`limit`. La décision de tranche est donc prise dans `preToolUse` ; `beforeReadFile` rejoue cette décision pour ne pas bloquer une tranche déjà autorisée.
 
 Le contrat explorer liste désormais chaque fichier à créer ou modifier (types shared, port, service, controller, module, tests), avec plages de lignes et signatures exactes, et termine par `missing: none` ou la liste des trous.
 
@@ -296,9 +298,9 @@ Un run moins cher mais faux est un échec. `compare --require-success` ignore le
 | C+   | 1   | 81046012       |                  | 1,63 M           |            |            | $1.0476     |             |                        |                             |            |                     | sans suffixe ; 3m10s ; mesure parent                       |
 | C+   | 2   | f2bfd6b8       |                  | 1,42 M           |            |            | $0.9877     |             |                        |                             |            |                     | suffixe C+ ; 4m00s ; 0 lecture découpée ; 112 Read entiers |
 | C+   | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
-| C+H  | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
-| C+H  | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
-| C+H  | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
+| C+H  | 1   | 15febf00       |                  | 1,22 M           |            |            | $0.8686     |             |                        |                             |            |                     | garde inactif ; composer 667,6K + 266,9K                   |
+| C+H  | 2   | 8464e149       |                  | 1,52 M           |            |            | $0.9899     |             |                        |                             |            |                     | garde inactif ; composer 1,3M + 471,2K                     |
+| C+H  | 3   | 2d809338       |                  | 1,43 M           |            |            | $0.9608     |             |                        |                             |            |                     | garde actif, règles parent ; Grep 76 ; patches python      |
 | D    | 1   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
 | D    | 2   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
 | D    | 3   |                |                  |                  |            |            |             |             |                        |                             |            |                     |                                                            |
@@ -314,7 +316,7 @@ Médiane par bras (runs pass uniquement) :
 | C+H  |                                             |                                     |                     |               |
 | D    |                                             |                                     |                     |               |
 
-Les deux runs C+ du 2 janvier sont mesurés au coût et aux tokens d’entrée **parent** (`tokenprof` 2.2.0, `usage import`). Ils ne remplacent pas les 3 runs du protocole. Comparer ensuite A, C, C+ et C+H (D optionnel) sur les tokens réels par modèle après `tokenprof usage import`. Les totaux parent seuls excluent les sous-agents. Ne pas classer avec `tokenprof inspect` ≤ 2.1.5 (double comptage). Pour D, reporter aussi le nombre de sous-agents et les lectures dupliquées.
+Les runs C+ et C+H du 2 janvier sont mesurés au coût et aux tokens d’entrée **parent** (`tokenprof` 2.2.0, `usage import`). Variance observée d’environ ±10 %. Le garde parent n’a pas baissé le coût et a poussé l’agent vers Grep et des patches shell : il est retiré du défaut. **C+ est la config recommandée.** Le levier restant est de réduire le nombre de tours. Ces runs ne remplacent pas les 3 runs du protocole. Comparer ensuite A, C, C+ et C+H (D optionnel) sur les tokens réels par modèle après `tokenprof usage import`. Les totaux parent seuls excluent les sous-agents. Ne pas classer avec `tokenprof inspect` ≤ 2.1.5 (double comptage). Pour D, reporter aussi le nombre de sous-agents et les lectures dupliquées.
 
 ## Portée MCP des sous-agents Cursor (incertain)
 

@@ -216,6 +216,8 @@ function setBenchmarkHooks({ scope, guard }) {
     addHook(doc, "preToolUse", { command, failClosed: false });
     addHook(doc, "beforeReadFile", { command, matcher: "Read", failClosed: false });
     addHook(doc, "postToolUse", { command, failClosed: false });
+    addHook(doc, "beforeMCPExecution", { command, failClosed: false });
+    addHook(doc, "afterMCPExecution", { command, failClosed: false });
   }
   saveHooksDoc(doc);
 }
